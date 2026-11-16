@@ -90,6 +90,7 @@ struct DaemonSession {
     next_request_id: AtomicU64,
     active_prompt_id: Mutex<Option<u64>>,
     prompt_running: AtomicBool,
+    /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
     cancel_requested: AtomicBool,
     ui_state: Mutex<SessionUiState>,
     /// Workspace root reported by the ACP client, used to compose the
@@ -594,14 +595,16 @@ impl AcpRuntime {
             let result = runtime
                 .run_prompt(id.clone(), session, text, images, explicit_skill)
                 .await;
-            if let Err(err) = result {
-                let _ = runtime
+            if let Err(err) = result
+                && let Err(error) = runtime
                     .write_error_value(
                         id,
                         JSONRPC_INTERNAL_ERROR,
                         format!("Prompt failed: {err:#}"),
                     )
-                    .await;
+                    .await
+            {
+                crate::logging::warn(&format!("Failed to report ACP prompt error: {error:#}"));
             }
         });
         Ok(())
@@ -623,6 +626,9 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         if let Some(session) = session {
+            // Only forward a cancel when an ACP prompt is in flight. An idle
+            // daemon cancel can emit a stray interrupt that the next prompt
+            // would otherwise misattribute to itself.
             let active = session.active_prompt_id.lock().await;
             if session.prompt_running.load(Ordering::SeqCst) {
                 session.cancel_requested.store(true, Ordering::SeqCst);

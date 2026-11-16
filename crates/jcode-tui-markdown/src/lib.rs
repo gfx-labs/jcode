@@ -164,7 +164,8 @@ pub use render_core_adapter::{
 };
 
 pub use render_full::{
-    render_markdown_with_links, render_markdown_with_width, thread_render_count,
+    render_markdown_with_links, render_markdown_with_width,
+    render_markdown_with_width_and_prose_color, thread_render_count,
 };
 pub use render_lazy::{render_markdown_lazy, render_markdown_lazy_with_links};
 pub use render_support::extract_copy_targets_from_rendered_lines;

@@ -311,3 +311,97 @@ fn header_cache_ttl_is_not_sized_to_the_frame_rate() {
          signature, so the TTL should only bound slow background drift"
     );
 }
+
+#[test]
+fn wrapping_a_streaming_reply_in_two_parts_matches_wrapping_it_whole() {
+    let text = concat!(
+        "## Heading\n\n",
+        "A first paragraph with a [link](https://example.test/first) that is long enough to wrap across several rows of a narrow pane, ",
+        "with **bold** words and `code` in it.\n\n",
+        "- a list item that also wraps onto a continuation row with a hanging indent\n",
+        "- second item\n\n",
+        "```rust\nfn main() { println!(\"a line of code long enough to need wrapping too\"); }\n```\n\n",
+        "A closing paragraph, again long enough that it wraps onto more than one row, ending in a [second link](docs/two.md).\n",
+    );
+    for width in [20u16, 34, 80] {
+        let rendered = markdown::render_markdown_with_links(text, Some(width as usize - 4));
+        let md_copy_targets = markdown::extract_streaming_copy_targets(text, &rendered.lines);
+        assert_eq!(rendered.links.len(), 2, "width {width}");
+        assert_eq!(md_copy_targets.len(), 1, "width {width}");
+        for prefix_blank in [false, true] {
+            let offset = usize::from(prefix_blank);
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            if prefix_blank {
+                lines.push(Line::from(""));
+            }
+            lines.extend(rendered.lines.iter().cloned());
+            let links: Vec<_> = rendered
+                .links
+                .iter()
+                .cloned()
+                .map(|mut link| {
+                    link.line += offset;
+                    link
+                })
+                .collect();
+            let copy_targets: Vec<_> = md_copy_targets
+                .iter()
+                .cloned()
+                .map(|target| offset_copy_target(target, offset))
+                .collect();
+            let whole = wrap_streaming_lines(lines.clone(), &copy_targets, &links, width);
+            for split in 1..lines.len() {
+                // The streaming path never splits inside a copy target.
+                if copy_targets
+                    .iter()
+                    .any(|target| target.start_raw_line < split && target.end_raw_line > split)
+                {
+                    continue;
+                }
+                let mut head = lines.clone();
+                let tail = head.split_off(split);
+                let (head_copy, head_links) = streaming_items_in(&copy_targets, &links, 0, split);
+                let (tail_copy, tail_links) =
+                    streaming_items_in(&copy_targets, &links, split, usize::MAX);
+                let joined = append_wrapped_tail(
+                    &wrap_streaming_lines(head, &head_copy, &head_links, width),
+                    wrap_streaming_lines(tail, &tail_copy, &tail_links, width),
+                );
+                let context = format!("width {width}, prefix_blank {prefix_blank}, split {split}");
+                assert_eq!(joined.wrapped_lines, whole.wrapped_lines, "{context}");
+                assert_eq!(
+                    joined.wrapped_plain_lines, whole.wrapped_plain_lines,
+                    "{context}"
+                );
+                assert_eq!(
+                    joined.wrapped_copy_offsets, whole.wrapped_copy_offsets,
+                    "{context}"
+                );
+                assert_eq!(joined.raw_plain_lines, whole.raw_plain_lines, "{context}");
+                let map = |prepared: &PreparedMessages| {
+                    prepared
+                        .wrapped_line_map
+                        .iter()
+                        .map(|m| (m.raw_line, m.start_col, m.end_col))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(map(&joined), map(&whole), "{context}");
+                assert_eq!(
+                    joined.image_regions.len(),
+                    whole.image_regions.len(),
+                    "{context}"
+                );
+                assert!(joined.wrapped_user_indices.is_empty());
+                assert_eq!(joined.link_spans, whole.link_spans, "{context}");
+                let copy = |prepared: &PreparedMessages| {
+                    prepared
+                        .copy_targets
+                        .iter()
+                        .map(|t| (t.start_line, t.end_line, t.badge_line, t.content.clone()))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(copy(&joined), copy(&whole), "{context}");
+            }
+        }
+    }
+}

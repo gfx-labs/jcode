@@ -146,10 +146,7 @@ impl Tool for JevDecisionTool {
         json!({
             "type": "object",
             "properties": {
-                "intent": {
-                    "type": "string",
-                    "description": "Required short label shown in the UI: what this decision is for."
-                },
+                "intent": super::intent_schema_property(),
                 "instructions": {
                     "type": "string",
                     "description": "Authoritative decision instructions from the caller."

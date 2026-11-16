@@ -23,7 +23,28 @@ pub fn render_markdown_with_width(text: &str, max_width: Option<usize>) -> Vec<L
 }
 
 pub fn render_markdown_with_links(text: &str, max_width: Option<usize>) -> RenderedMarkdown {
-    render_markdown_with_link_destinations(text, max_width, link_destinations_visible())
+    render_markdown_with_options(text, max_width, link_destinations_visible(), None)
+}
+
+/// Render markdown with a foreground override for prose only.
+///
+/// The override is local to this render. Code, links, images, and diagram
+/// placeholders retain their semantic styles, while prose keeps its modifiers.
+pub fn render_markdown_with_width_and_prose_color(
+    text: &str,
+    max_width: Option<usize>,
+    prose_color: Color,
+) -> Vec<Line<'static>> {
+    // Line-only consumers cannot attach a click target to a compact label.
+    with_compact_links(false, || {
+        render_markdown_with_options(
+            text,
+            max_width,
+            link_destinations_visible(),
+            Some(prose_color),
+        )
+        .lines
+    })
 }
 
 #[cfg(test)]
@@ -32,13 +53,14 @@ fn render_markdown_with_link_urls(
     max_width: Option<usize>,
     show_link_urls: bool,
 ) -> Vec<Line<'static>> {
-    render_markdown_with_link_destinations(text, max_width, show_link_urls).lines
+    render_markdown_with_options(text, max_width, show_link_urls, None).lines
 }
 
-fn render_markdown_with_link_destinations(
+fn render_markdown_with_options(
     text: &str,
     max_width: Option<usize>,
     link_destinations: bool,
+    prose_color: Option<Color>,
 ) -> RenderedMarkdown {
     let render_start = Instant::now();
     let text = jcode_render_core::normalize_latex_math(text);
@@ -145,7 +167,13 @@ fn render_markdown_with_link_destinations(
                     let heading_spans: Vec<Span<'static>> = current_spans
                         .drain(..)
                         .map(|s| {
-                            let mut style = Style::default().fg(color).bold();
+                            let mut style = if prose_color.is_some() {
+                                // Text events already carry the prose override. Keep
+                                // semantic code/link/image styles inside headings.
+                                s.style.bold()
+                            } else {
+                                Style::default().fg(color).bold()
+                            };
                             if underline {
                                 style = style.underlined();
                             }
@@ -724,6 +752,9 @@ fn render_markdown_with_link_destinations(
                             (false, false) => Style::default().fg(text_color()),
                         }
                     };
+                    if let Some(color) = prose_color {
+                        style = style.fg(color);
+                    }
                     style = apply_inline_decorations(style, strike, !link_targets.is_empty());
                     ensure_blockquote_prefix(&mut current_spans, blockquote_depth);
                     current_spans.push(Span::styled(text.to_string(), style));
