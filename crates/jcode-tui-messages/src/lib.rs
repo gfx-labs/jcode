@@ -12,7 +12,8 @@ pub use anchor::{
 };
 pub use cache::{
     MessageCacheContext, centered_wrap_width, clear_message_cache, get_cached_message_lines,
-    get_cached_message_render, left_pad_lines_for_centered_mode,
+    get_cached_message_render, left_pad_lines_for_centered_mode, project_cached_message_lines,
+    project_cached_message_render,
 };
 pub use message::{
     DisplayMessage, TranscriptPreviewLabels, display_messages_from_rendered_messages,

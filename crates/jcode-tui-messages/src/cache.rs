@@ -34,6 +34,7 @@ struct MessageCacheState {
 }
 
 impl MessageCacheState {
+    #[cfg(test)]
     fn get(&self, key: &MessageCacheKey) -> Option<RenderedMarkdown> {
         self.entries.get(key).map(|arc| arc.as_ref().clone())
     }
@@ -131,12 +132,42 @@ pub fn get_cached_message_lines<F>(
 where
     F: FnOnce(&DisplayMessage, u16, DiffDisplayMode) -> Vec<Line<'static>>,
 {
-    get_cached_message_render(msg, width, diff_mode, context, |msg, width, diff_mode| {
-        render(msg, width, diff_mode).into()
-    })
-    .lines
+    project_cached_message_lines(
+        msg,
+        width,
+        diff_mode,
+        context,
+        render,
+        <[Line<'static>]>::to_vec,
+    )
 }
 
+/// Inspect cached rendered lines without cloning their spans or text. Misses use
+/// the same renderer and cache key as `get_cached_message_lines`.
+/// The projection runs under the cache lock and must not reenter this cache.
+pub fn project_cached_message_lines<F, P, R>(
+    msg: &DisplayMessage,
+    width: u16,
+    diff_mode: DiffDisplayMode,
+    context: MessageCacheContext,
+    render: F,
+    project: P,
+) -> R
+where
+    F: FnOnce(&DisplayMessage, u16, DiffDisplayMode) -> Vec<Line<'static>>,
+    P: FnOnce(&[Line<'static>]) -> R,
+{
+    project_cached_message_render(
+        msg,
+        width,
+        diff_mode,
+        context,
+        |msg, width, diff_mode| render(msg, width, diff_mode).into(),
+        |rendered| project(&rendered.lines),
+    )
+}
+
+/// Cached render including link spans, cloned out of the cache.
 pub fn get_cached_message_render<F>(
     msg: &DisplayMessage,
     width: u16,
@@ -147,11 +178,49 @@ pub fn get_cached_message_render<F>(
 where
     F: FnOnce(&DisplayMessage, u16, DiffDisplayMode) -> RenderedMarkdown,
 {
+    project_cached_message_render(
+        msg,
+        width,
+        diff_mode,
+        context,
+        render,
+        RenderedMarkdown::clone,
+    )
+}
+
+/// Inspect the cached render (lines and link spans) without cloning it.
+/// The projection runs under the cache lock and must not reenter this cache.
+pub fn project_cached_message_render<F, P, R>(
+    msg: &DisplayMessage,
+    width: u16,
+    diff_mode: DiffDisplayMode,
+    context: MessageCacheContext,
+    render: F,
+    project: P,
+) -> R
+where
+    F: FnOnce(&DisplayMessage, u16, DiffDisplayMode) -> RenderedMarkdown,
+    P: FnOnce(&RenderedMarkdown) -> R,
+{
     if cfg!(test) {
-        return render(msg, width, diff_mode);
+        return project(&render(msg, width, diff_mode));
     }
 
-    let key = MessageCacheKey {
+    let key = message_cache_key(msg, width, diff_mode, context);
+    let mut cache = match message_cache().lock() {
+        Ok(c) => c,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    project_with_cache(&mut cache, key, || render(msg, width, diff_mode), project)
+}
+
+fn message_cache_key(
+    msg: &DisplayMessage,
+    width: u16,
+    diff_mode: DiffDisplayMode,
+    context: MessageCacheContext,
+) -> MessageCacheKey {
+    MessageCacheKey {
         width,
         diff_mode,
         message_hash: msg.stable_cache_hash(),
@@ -171,24 +240,167 @@ where
         latex_rendering: context.latex_rendering,
         compact_links: context.compact_links,
         show_link_urls: context.show_link_urls,
-    };
-
-    let mut cache = match message_cache().lock() {
-        Ok(c) => c,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if let Some(lines) = cache.get(&key) {
-        return lines;
     }
+}
 
-    let lines = render(msg, width, diff_mode);
-    cache.insert(key, lines.clone());
-    lines
+fn project_with_cache<R>(
+    cache: &mut MessageCacheState,
+    key: MessageCacheKey,
+    render: impl FnOnce() -> RenderedMarkdown,
+    project: impl FnOnce(&RenderedMarkdown) -> R,
+) -> R {
+    if let Some(rendered) = cache.entries.get(&key) {
+        return project(rendered);
+    }
+    let rendered = render();
+    let result = project(&rendered);
+    cache.insert(key, rendered);
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context() -> MessageCacheContext {
+        MessageCacheContext {
+            diagram_mode: DiagramDisplayMode::default(),
+            centered: false,
+            mermaid_epoch: 0,
+            mermaid_aspect_bucket: None,
+            show_agentgrep_output: true,
+            show_bash_output: true,
+            tool_call_details: true,
+            compact_transcript: false,
+            reasoning_display: jcode_config_types::ReasoningDisplayMode::Full,
+            latex_rendering: LatexRenderingMode::Image,
+            compact_links: false,
+            show_link_urls: false,
+        }
+    }
+
+    #[test]
+    fn projection_borrows_same_lines_on_miss_and_hit_and_caches_empty_results() {
+        let msg = DisplayMessage::todos("{}");
+        let key = message_cache_key(&msg, 80, DiffDisplayMode::Off, context());
+        let mut cache = MessageCacheState::default();
+        let lines = vec![Line::from("owned text".to_owned())];
+        let text_ptr = lines[0].spans[0].content.as_ptr();
+        let ptr = project_with_cache(
+            &mut cache,
+            key.clone(),
+            || lines.into(),
+            |rendered| {
+                assert_eq!(rendered.lines[0].spans[0].content.as_ptr(), text_ptr);
+                rendered.lines.as_ptr()
+            },
+        );
+        project_with_cache(
+            &mut cache,
+            key.clone(),
+            || panic!("cache hit rendered"),
+            |rendered| {
+                assert_eq!(rendered.lines.as_ptr(), ptr);
+                assert_eq!(rendered.lines[0].spans[0].content.as_ptr(), text_ptr);
+            },
+        );
+        cache.insert(key.clone(), Vec::new().into());
+        assert!(project_with_cache(
+            &mut cache,
+            key,
+            || panic!("empty hit rendered"),
+            |rendered| rendered.lines.is_empty()
+        ));
+    }
+
+    #[test]
+    fn projection_uses_every_message_key_and_render_context_input() {
+        let mut msg = DisplayMessage::todos("{}");
+        msg.title = Some("Pinned todos".into());
+        let context = context();
+        let key = message_cache_key(&msg, 80, DiffDisplayMode::Off, context);
+        let mut cache = MessageCacheState::default();
+        cache.insert(key.clone(), vec![Line::from("cached")].into());
+        let mut changed_keys = vec![
+            message_cache_key(&msg, 79, DiffDisplayMode::Off, context),
+            message_cache_key(&msg, 80, DiffDisplayMode::Inline, context),
+        ];
+        macro_rules! changed_context {
+            ($field:ident, $value:expr) => {
+                changed_keys.push(message_cache_key(
+                    &msg,
+                    80,
+                    DiffDisplayMode::Off,
+                    MessageCacheContext {
+                        $field: $value,
+                        ..context
+                    },
+                ));
+            };
+        }
+        changed_context!(diagram_mode, DiagramDisplayMode::Margin);
+        changed_context!(centered, true);
+        changed_context!(mermaid_epoch, 1);
+        changed_context!(mermaid_aspect_bucket, Some(7));
+        changed_context!(show_agentgrep_output, false);
+        changed_context!(show_bash_output, false);
+        changed_context!(tool_call_details, false);
+        changed_context!(compact_transcript, true);
+        changed_context!(
+            reasoning_display,
+            jcode_config_types::ReasoningDisplayMode::Collapsed
+        );
+        changed_context!(latex_rendering, LatexRenderingMode::Unicode);
+        changed_context!(compact_links, true);
+        changed_context!(show_link_urls, true);
+        let mut changed = msg.clone();
+        changed.title = None;
+        changed_keys.push(message_cache_key(
+            &changed,
+            80,
+            DiffDisplayMode::Off,
+            context,
+        ));
+        changed = msg.clone();
+        changed.content = "[]".into();
+        changed_keys.push(message_cache_key(
+            &changed,
+            80,
+            DiffDisplayMode::Off,
+            context,
+        ));
+        changed = msg.clone();
+        changed.role = "system".into();
+        changed_keys.push(message_cache_key(
+            &changed,
+            80,
+            DiffDisplayMode::Off,
+            context,
+        ));
+        changed = msg.clone();
+        changed.content = r#"{"todos":[]}"#.into();
+        changed_keys.push(message_cache_key(
+            &changed,
+            80,
+            DiffDisplayMode::Off,
+            context,
+        ));
+        for changed_key in changed_keys {
+            assert_ne!(changed_key, key);
+            assert!(project_with_cache(
+                &mut cache,
+                changed_key,
+                RenderedMarkdown::default,
+                |rendered| rendered.lines.is_empty()
+            ));
+        }
+        assert!(!project_with_cache(
+            &mut cache,
+            key,
+            || panic!("original entry lost"),
+            |rendered| rendered.lines.is_empty()
+        ));
+    }
 
     #[test]
     fn clearing_message_cache_releases_owned_lines_and_capacity() {
