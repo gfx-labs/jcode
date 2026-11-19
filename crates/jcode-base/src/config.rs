@@ -12,8 +12,8 @@ pub use jcode_config_types::{
     NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
     NotificationsConfig, PowerConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere,
     ResumeTimeMode, RulesConfig, SafetyConfig, SessionConfig, SessionNameStyle, SessionNamesConfig,
-    SessionPickerResumeAction, SponsorsConfig, SwarmSpawnMode, SwarmStripLayout, TerminalConfig,
-    UpdateChannel, WebSearchConfig, WebSearchEngine,
+    SessionPickerResumeAction, SponsorsConfig, SwarmSpawnMode, TerminalConfig, UpdateChannel,
+    WebSearchConfig, WebSearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -222,6 +222,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_JADE_RELAY_TOKEN",
     "JCODE_JADE_RELAY_TOKEN_ID",
     "JCODE_JADE_RELAY_USER_ID",
+    "JCODE_JARVIS_SPEECH_ENDPOINT",
     "JCODE_KV_CACHE_MISS_NOTICES",
     "JCODE_LATEX_RENDERING",
     "JCODE_MARKDOWN_SPACING",
@@ -303,7 +304,6 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_SWARM_OPENAI_SERVICE_TIER",
     "JCODE_SWARM_MAX_CONCURRENT_AGENTS",
     "JCODE_SWARM_SPAWN_MODE",
-    "JCODE_SWARM_STRIP_LAYOUT",
     "JCODE_TELEGRAM_BOT_TOKEN",
     "JCODE_TELEGRAM_CHAT_ID",
     "JCODE_TELEGRAM_REPLY_ENABLED",
@@ -712,6 +712,9 @@ pub struct Config {
     /// External dictation / speech-to-text integration
     pub dictation: DictationConfig,
 
+    /// Experimental voice replies. Models and synthesis services remain external.
+    pub jarvis: JarvisConfig,
+
     /// Display/UI configuration
     pub display: DisplayConfig,
 
@@ -1059,6 +1062,10 @@ pub struct CompanionConfig {
     pub voice_waveform: bool,
     /// Show desktop notifications for companion voice state.
     pub voice_notifications: bool,
+    /// Hold the laptop Fn key (Linux, `KEY_FN` on a `global_devices` keyboard)
+    /// to talk to the running always-on Jarvis session from any window.
+    /// Fn shortcuts (Fn+F-keys, Fn+arrows) never record. Off by default.
+    pub jarvis_fn_key: bool,
     /// Open URLs and files for the server.
     pub open: bool,
     /// Open new terminal windows for the server.
@@ -1076,11 +1083,109 @@ impl Default for CompanionConfig {
             voice: true,
             voice_waveform: true,
             voice_notifications: true,
+            jarvis_fn_key: false,
             open: true,
             spawn_terminal: true,
             lid: true,
             browser_updates: true,
         }
+    }
+}
+
+/// Jarvis speech-output configuration. Synthesis services and voice models
+/// remain external to Jcode.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct JarvisConfig {
+    pub speech: JarvisSpeechConfig,
+    pub listening: JarvisListeningConfig,
+}
+
+/// Bounds for the explicitly enabled always-listening client. These settings
+/// do not enable microphone access on their own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JarvisListeningConfig {
+    pub max_audio_seconds_per_hour: u64,
+    pub max_classifications_per_hour: u32,
+    pub max_agent_turns_per_hour: u32,
+    pub action_probability: f64,
+}
+
+impl Default for JarvisListeningConfig {
+    fn default() -> Self {
+        Self {
+            max_audio_seconds_per_hour: 600,
+            max_classifications_per_hour: 120,
+            max_agent_turns_per_hour: 20,
+            action_probability: 0.97,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JarvisSpeechConfig {
+    /// Full OpenAI-compatible POST endpoint returning WAV audio.
+    /// None selects the free local eSpeak placeholder.
+    pub endpoint: Option<String>,
+    pub model: String,
+    pub voice: String,
+    /// Name of an environment variable, never the secret itself.
+    pub api_key_env: Option<String>,
+}
+
+impl Default for JarvisSpeechConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            model: "piper-jarvis".into(),
+            voice: "jarvis".into(),
+            api_key_env: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod jarvis_config_tests {
+    use super::*;
+
+    #[test]
+    fn listening_limits_are_bounded_defaults_and_can_be_overridden() {
+        let limits = Config::default().jarvis.listening;
+        assert_eq!(limits.max_audio_seconds_per_hour, 600);
+        assert_eq!(limits.max_classifications_per_hour, 120);
+        assert_eq!(limits.max_agent_turns_per_hour, 20);
+        let config: Config = toml::from_str(
+            "[jarvis.listening]\nmax_agent_turns_per_hour = 3\naction_probability = 0.99",
+        )
+        .unwrap();
+        assert_eq!(config.jarvis.listening.max_agent_turns_per_hour, 3);
+        assert_eq!(config.jarvis.listening.action_probability, 0.99);
+    }
+
+    #[test]
+    fn jarvis_endpoint_is_optional_and_serializes() {
+        assert!(Config::default().jarvis.speech.endpoint.is_none());
+        let config: Config = toml::from_str(
+            "[jarvis.speech]\nendpoint = 'http://127.0.0.1:8765/v1/audio/speech'\nmodel = 'custom-model'\nvoice = 'custom-voice'\napi_key_env = 'MY_TTS_KEY'",
+        ).unwrap();
+        assert_eq!(
+            config.jarvis.speech.endpoint.as_deref(),
+            Some("http://127.0.0.1:8765/v1/audio/speech")
+        );
+        assert_eq!(config.jarvis.speech.model, "custom-model");
+        assert_eq!(config.jarvis.speech.voice, "custom-voice");
+        assert_eq!(
+            config.jarvis.speech.api_key_env.as_deref(),
+            Some("MY_TTS_KEY")
+        );
+        let roundtrip: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            roundtrip.jarvis.speech.endpoint,
+            config.jarvis.speech.endpoint
+        );
+        assert!(CONFIG_ENV_KEYS.contains(&"JCODE_JARVIS_SPEECH_ENDPOINT"));
     }
 }
 

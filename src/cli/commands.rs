@@ -1461,6 +1461,7 @@ pub struct CompanionFlags {
     pub no_voice: bool,
     pub no_voice_waveform: bool,
     pub no_voice_notifications: bool,
+    pub no_jarvis_fn_key: bool,
     pub no_open: bool,
     pub no_spawn_terminal: bool,
     pub no_lid: bool,
@@ -1472,6 +1473,7 @@ impl CompanionFlags {
         options.voice &= !self.no_voice;
         options.voice_waveform &= !self.no_voice_waveform;
         options.voice_notifications &= !self.no_voice_notifications;
+        options.jarvis_fn_key &= !self.no_jarvis_fn_key;
         options.open &= !self.no_open;
         options.spawn_terminal &= !self.no_spawn_terminal;
         options.lid &= !self.no_lid;
@@ -2625,6 +2627,11 @@ Re-run with `--force` if you really want to stop the server.";
     Ok(())
 }
 
+/// Run a standalone, in-process agent, including its local continuation loop.
+///
+/// Even when a daemon is available (or started on demand for swarm tools), it
+/// does not own this agent or receive its turns. Daemon-owned auto-poke applies
+/// only to daemon sessions, so these local loops must remain enabled here.
 pub async fn run_single_message_command(
     choice: &super::provider_init::ProviderChoice,
     model: Option<&str>,
