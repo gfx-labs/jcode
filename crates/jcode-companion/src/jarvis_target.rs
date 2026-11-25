@@ -23,6 +23,43 @@ pub(crate) fn status_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("jcode-jarvis"))
 }
 
+/// Ask Jarvis `pid` to act on recently heard speech (it consumes `<pid>.wake`).
+pub(crate) fn request_wake(pid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = status_dir().ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR unset"))?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(0o400000) // O_NOFOLLOW on Linux
+        .open(dir.join(format!("{pid}.wake")))
+        .map(drop)
+}
+
+/// Hold a shared advisory lock on `$XDG_RUNTIME_DIR/jcode-jarvis/dictation.lock`
+/// while push-to-talk dictation is active so always-on Jarvis suppresses its
+/// own capture and does not double-transcribe speech meant for another window.
+/// Dropping the returned file releases the lock automatically, even on crash.
+pub(crate) fn acquire_dictation_suppress() -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = status_dir()?;
+    if !dir.is_dir() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(0o400000) // O_NOFOLLOW on Linux
+        .open(dir.join("dictation.lock"))
+        .ok()?;
+    file.try_lock_shared().ok()?;
+    Some(file)
+}
+
 /// The most recently active always-on Jarvis client with a registered session.
 pub(crate) fn live_jarvis() -> Option<JarvisTarget> {
     find(
@@ -40,22 +77,34 @@ fn find(
     session_of: impl Fn(u32) -> Option<String>,
 ) -> Option<JarvisTarget> {
     let mut best: Option<(SystemTime, JarvisTarget)> = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                jcode_base::logging::debug(&format!(
+                    "cannot scan Jarvis status {}: {error}",
+                    dir.display()
+                ));
+            }
+            return None;
+        }
+    };
+    for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
-        let Some(pid) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| stem.parse::<u32>().ok())
-        else {
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Ok(pid) = stem.parse::<u32>() else {
             continue;
         };
         let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
         };
-        if now.duration_since(modified).unwrap_or_default() > FRESH {
+        // Future timestamps are treated as fresh after a clock adjustment.
+        if now.duration_since(modified).is_ok_and(|age| age > FRESH) {
             continue;
         }
         if best.as_ref().is_some_and(|(at, _)| *at >= modified) || !alive(pid) {

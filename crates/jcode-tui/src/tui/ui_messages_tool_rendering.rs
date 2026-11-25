@@ -326,6 +326,21 @@ pub(crate) fn render_tool_message(
     // Collapsed compact rows stay a single summary line, so the source preview
     // only shows once the row is expanded or compact transcript is off.
     if !compact || expanded {
+        // This is the requested speech, not confirmation that the player ran.
+        if tools_ui::canonical_tool_name(&tc.name) == "speak"
+            && let Some(text) = tc.input.get("text").and_then(|v| v.as_str())
+            && row_width > 2
+        {
+            let plain = crate::message::strip_ansi_escape_sequences(text);
+            for paragraph in plain.lines() {
+                let clean: String = paragraph.chars().filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
+                for mut row in markdown::wrap_line(Line::from(clean), row_width as usize - 2) {
+                    row.spans
+                        .insert(0, Span::styled("│ ", Style::default().fg(dim_color())));
+                    lines.push(row);
+                }
+            }
+        }
         lines.extend(tools_ui::codemode_preview(tc, row_width));
     }
     // Expanded compact row: show the full raw tool output as a nested block.
