@@ -91,7 +91,7 @@ fn recently_enqueued(provider: &str, email: &str, now: std::time::Instant) -> bo
 
 /// Does not consume the pending notice or authorize identity upload.
 pub fn pending_oauth_account_notice() -> Option<OAuthAccountNotice> {
-    if !super::is_enabled() {
+    if !super::TelemetryCategory::Accounts.enabled() {
         return None;
     }
     let pending = match PENDING.try_lock() {
@@ -203,7 +203,10 @@ struct Http(reqwest::blocking::Client);
 impl Transport for Http {
     fn check(&self, id: &str, c: &Candidate) -> Option<Check> {
         // Unit tests cannot accidentally contact the real telemetry service.
-        if cfg!(test) || !super::TELEMETRY_COMPILED_IN {
+        if cfg!(test)
+            || !super::TELEMETRY_COMPILED_IN
+            || !super::TelemetryCategory::Accounts.enabled()
+        {
             return None;
         }
         // An invalid base URL override fails closed rather than reaching the public service.
@@ -232,7 +235,10 @@ impl Transport for Http {
         })
     }
     fn upload(&self, id: &str, c: &Candidate) {
-        if cfg!(test) || !super::TELEMETRY_COMPILED_IN || !super::is_enabled() {
+        if cfg!(test)
+            || !super::TELEMETRY_COMPILED_IN
+            || !super::TelemetryCategory::Accounts.enabled()
+        {
             return;
         }
         let Ok(endpoints) = super::reporting_endpoints() else {
@@ -299,7 +305,7 @@ fn handle(command: Command, transport: &impl Transport) {
     handle_in(
         command,
         transport,
-        &super::is_enabled,
+        &|| super::TelemetryCategory::Accounts.enabled(),
         &|| {
             Some((
                 super::get_or_create_id()?,

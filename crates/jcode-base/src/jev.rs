@@ -198,7 +198,7 @@ fn configured_model_override(purpose: JevPurpose) -> Option<String> {
         // no purpose-specific model override.
         JevPurpose::Skill => return None,
     };
-    resolve_model_override(std::env::var(env).ok(), configured)
+    resolve_model_override(jcode_env::var(env).ok(), configured)
 }
 
 fn resolve_model_override(
@@ -308,7 +308,7 @@ impl JevClient {
     fn resolve(purpose: JevPurpose) -> Result<(JevProvider, String, String, Option<String>)> {
         let config = crate::config::config();
         let selector = purpose.selector_with(
-            |key| match std::env::var(key) {
+            |key| match jcode_env::var(key) {
                 Err(std::env::VarError::NotPresent) if purpose != JevPurpose::Voice => config
                     .jev
                     .provider

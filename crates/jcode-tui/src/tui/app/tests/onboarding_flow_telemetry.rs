@@ -34,10 +34,11 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
                 let page = review.telemetry.expect("telemetry page open");
                 assert_eq!(page.cursor, 0);
                 if !crate::telemetry::opt_out_forced_by_env() {
-                    // Compiled-out builds open the page with every category
-                    // unchecked; enabling is impossible by build policy.
+                    // Accounts (last) is opt-in. Compiled-out builds open the
+                    // page with every category unchecked; enabling is
+                    // impossible by build policy.
                     let expected: [bool; 6] = if crate::telemetry::telemetry_compiled_in() {
-                        [false, true, true, true, true, true]
+                        [false, true, true, true, true, false]
                     } else {
                         [false; 6]
                     };
@@ -66,7 +67,7 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
             );
         }
         let no_telemetry_marker =
-            std::path::Path::new(&std::env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"))
+            std::path::Path::new(&jcode_env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"))
                 .join("no_telemetry");
         assert!(
             !no_telemetry_marker.exists(),
@@ -147,7 +148,7 @@ fn telemetry_page_send_nothing_disables_telemetry_and_esc_goes_back() {
         assert!(!crate::telemetry::is_enabled());
         assert!(!crate::telemetry::content_sharing_enabled());
         let no_telemetry_marker =
-            std::path::Path::new(&std::env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"))
+            std::path::Path::new(&jcode_env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"))
                 .join("no_telemetry");
         assert!(
             no_telemetry_marker.exists(),

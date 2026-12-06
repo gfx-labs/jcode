@@ -18,7 +18,7 @@ pub struct TelemetryEndpoints {
 /// service. Both streams use the same base so content cannot accidentally keep
 /// going to the public service after usage reporting is redirected locally.
 pub fn reporting_endpoints() -> Result<TelemetryEndpoints, &'static str> {
-    match std::env::var(BASE_URL_ENV) {
+    match jcode_env::var(BASE_URL_ENV) {
         Ok(value) => parse_base_url(&value),
         Err(std::env::VarError::NotPresent) => parse_base_url(DEFAULT_BASE_URL),
         Err(std::env::VarError::NotUnicode(_)) => {

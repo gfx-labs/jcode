@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
@@ -18,6 +20,11 @@ pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
 
+pub use account_routing::{
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    order_account_candidates, rotate_account_candidates,
+};
+
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -33,8 +40,8 @@ pub use auth_mode::{
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 pub use failover::{
-    FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
-    is_definitive_usage_exhaustion, parse_failover_prompt_message,
+    AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
+    classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
@@ -84,6 +91,17 @@ pub trait Provider: Send + Sync {
     /// This is distinct from a provider response id used to resume a stream.
     /// Backends without session-affinity support can retain the default no-op.
     fn set_session_id(&self, _session_id: &str) {}
+
+    /// Set the workspace for a provider-owned agent runtime (for example ACP).
+    /// Inference-only providers may ignore this hint.
+    fn set_working_dir(&self, _dir: &std::path::Path) {}
+
+    /// Whether the official provider runtime owns task planning and tool execution.
+    /// Such backends receive user conversation input, not Jcode's inference
+    /// prompt, tools, memory injections, or synthetic continuation requests.
+    fn owns_agent_loop(&self) -> bool {
+        false
+    }
 
     /// Prepare provider-specific request state before the foreground completion.
     ///
@@ -199,6 +217,13 @@ pub trait Provider: Send + Sync {
         Ok(())
     }
 
+    /// Authoritative API method for relay or dual-auth runtimes whose display
+    /// name does not identify the selected upstream. Never infer a billing
+    /// identity from a generic relay name or another account's global login.
+    fn active_route_api_method(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None
@@ -246,6 +271,9 @@ pub trait Provider: Send + Sync {
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
     }
+
+    /// Allow consented account rotation for an automatically selected source route.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -825,60 +853,16 @@ impl CredentialMode {
     }
 }
 
-/// Channel for sending provider-native tool results back to a provider bridge.
-pub type NativeToolResultSender = tokio::sync::mpsc::Sender<NativeToolResult>;
-
-/// Native tool result to send back to provider bridges that delegate tool execution to jcode.
-#[derive(Debug, Clone, Serialize)]
-pub struct NativeToolResult {
-    #[serde(rename = "type")]
-    pub msg_type: &'static str,
-    pub request_id: String,
-    pub result: NativeToolResultPayload,
-    pub is_error: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct NativeToolResultPayload {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl NativeToolResult {
-    pub fn success(request_id: String, output: String) -> Self {
-        Self {
-            msg_type: "native_tool_result",
-            request_id,
-            result: NativeToolResultPayload {
-                output: Some(output),
-                error: None,
-            },
-            is_error: false,
-        }
-    }
-
-    pub fn error(request_id: String, error: String) -> Self {
-        Self {
-            msg_type: "native_tool_result",
-            request_id,
-            result: NativeToolResultPayload {
-                output: None,
-                error: Some(error),
-            },
-            is_error: true,
-        }
-    }
-}
+mod native_tool_result;
+pub use native_tool_result::{NativeToolResult, NativeToolResultPayload, NativeToolResultSender};
 
 /// Canonical User-Agent for generic outbound Jcode HTTP requests.
 pub const JCODE_USER_AGENT: &str = concat!("jcode/", env!("CARGO_PKG_VERSION"));
 #[path = "lib_http_client.rs"]
 mod http_client;
-pub use http_client::fresh_transport_client;
 pub use http_client::http_error_body;
 pub use http_client::shared_http_client;
+pub use http_client::{fresh_http1_transport_client, fresh_transport_client};
 
 #[derive(Debug, Clone)]
 pub struct NativeCompactionResult {

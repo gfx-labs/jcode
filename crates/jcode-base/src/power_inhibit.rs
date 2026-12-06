@@ -128,7 +128,7 @@ impl PowerInhibitor {
             acquired_at: None,
             retiring: None,
             platform,
-            available: power_inhibit_available(std::env::var_os(DISABLE_ENV).is_some(), platform),
+            available: power_inhibit_available(jcode_env::var_os(DISABLE_ENV).is_some(), platform),
             retry_at: None,
             retry_backoff: INITIAL_RETRY_BACKOFF,
         }
@@ -450,28 +450,22 @@ fn run_windows_power_guard(
     stop_rx: Receiver<()>,
     done_tx: mpsc::SyncSender<io::Result<()>>,
 ) {
-    use windows_sys::Win32::System::Power::SetThreadExecutionState;
+    use jcode_sys::windows::set_thread_execution_state;
 
-    let acquired = unsafe { SetThreadExecutionState(windows_execution_state_flags()) };
-    if acquired == 0 {
-        drop(ready_tx.send(Err(io::Error::last_os_error())));
+    if let Err(error) = set_thread_execution_state(windows_execution_state_flags()) {
+        drop(ready_tx.send(Err(error)));
         return;
     }
 
     if ready_tx.send(Ok(())).is_err() {
-        if unsafe { SetThreadExecutionState(windows_clear_execution_state_flags()) } == 0 {
+        if set_thread_execution_state(windows_clear_execution_state_flags()).is_err() {
             jcode_logging::warn("failed to clear Windows power guard after receiver disconnect");
         }
         return;
     }
 
     let _stop_requested = stop_rx.recv().is_ok();
-    let cleared = unsafe { SetThreadExecutionState(windows_clear_execution_state_flags()) };
-    let result = if cleared == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    };
+    let result = set_thread_execution_state(windows_clear_execution_state_flags()).map(|_| ());
     drop(done_tx.send(result));
 }
 
@@ -488,7 +482,7 @@ fn windows_clear_execution_state_flags() -> u32 {
 }
 
 fn build_linux_systemd_inhibit_command(ttl: Duration) -> Command {
-    let mut command = Command::new("systemd-inhibit");
+    let mut command = jcode_env::command("systemd-inhibit");
     command
         .arg("--what=sleep:handle-lid-switch")
         .arg("--who=jcode")
@@ -506,7 +500,7 @@ fn build_linux_systemd_inhibit_command(ttl: Duration) -> Command {
 }
 
 fn build_macos_caffeinate_command(ttl: Duration) -> Command {
-    let mut command = Command::new("caffeinate");
+    let mut command = jcode_env::command("caffeinate");
     command
         // -i prevents idle sleep. -s prevents system sleep while on AC power.
         // We intentionally do not use -d so the display can still sleep/turn off.
@@ -575,7 +569,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failed_linux_inhibitor_backs_off_instead_of_disabling_forever() {
-        let mut child = std::process::Command::new("sh")
+        let mut child = jcode_env::command("sh")
             .args(["-c", "exit 1"])
             .spawn()
             .expect("spawn failed inhibitor helper");
@@ -608,7 +602,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn refresh_keeps_previous_helper_alive_until_successor_registers() {
-        let old = std::process::Command::new("sleep")
+        let old = jcode_env::command("sleep")
             .arg("30")
             .spawn()
             .expect("spawn stand-in helper");
