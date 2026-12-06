@@ -76,7 +76,7 @@ async fn short_task_worker_uses_priority_without_mutating_main_tier() -> Result<
             "JCODE_SWARM_OPENAI_SERVICE_TIER",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     crate::env::set_var("JCODE_HOME", home.path());

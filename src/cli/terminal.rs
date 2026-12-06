@@ -389,7 +389,7 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
         tui::adopt_keyboard_enhancement_ownership();
         tui::disable_keyboard_enhancement();
     }
-    let inherited_picker = std::env::var(INHERITED_PICKER_ENV).ok();
+    let inherited_picker = jcode_env::var(INHERITED_PICKER_ENV).ok();
     crate::tui::mermaid::init_picker_with_handoff(
         inherited_picker.as_deref().filter(|_| inherited_terminal),
     );

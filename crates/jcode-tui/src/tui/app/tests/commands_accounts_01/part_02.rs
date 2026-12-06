@@ -31,7 +31,7 @@ fn test_fast_default_on_saves_config_and_updates_session() {
 fn test_fast_default_ultrafast_saves_config_and_reports_status() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_fast_test_app();
@@ -64,7 +64,7 @@ fn test_remote_fast_default_ultrafast_persists_and_sends_tier() {
 
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();

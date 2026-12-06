@@ -1252,7 +1252,7 @@ fn load_rules_dirs_with_config(
     }
 
     let configured = rules.dirs.iter().cloned().chain(
-        std::env::var("JCODE_RULES_DIRS")
+        jcode_env::var("JCODE_RULES_DIRS")
             .ok()
             .into_iter()
             .flat_map(|v| {

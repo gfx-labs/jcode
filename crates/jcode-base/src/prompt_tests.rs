@@ -122,7 +122,7 @@ fn full_and_split_prompt_builders_use_the_same_one_line_skill_descriptions() {
 #[test]
 fn rules_dirs_load_recursively_from_project_and_home() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
     let home_rules = temp.path().join("external/.agents/rules/style");
@@ -160,7 +160,7 @@ fn rules_dirs_load_recursively_from_project_and_home() {
 #[test]
 fn rules_config_dirs_and_disable_are_honored() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
 

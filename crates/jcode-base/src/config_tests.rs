@@ -317,7 +317,7 @@ fn swarm_effort_parses_from_toml_and_env_override() {
 #[test]
 fn swarm_openai_service_tier_roundtrips_defaults_and_env_clears() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_SWARM_OPENAI_SERVICE_TIER");
+    let prev = jcode_env::var_os("JCODE_SWARM_OPENAI_SERVICE_TIER");
     restore_env_var("JCODE_SWARM_OPENAI_SERVICE_TIER", None);
 
     let cfg: Config = toml::from_str("[agents]\nswarm_openai_service_tier = \"flex\"\n")

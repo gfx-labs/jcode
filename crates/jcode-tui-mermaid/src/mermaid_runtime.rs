@@ -420,7 +420,7 @@ fn picker_from_terminal_replies(
     // Both terminals lack Kitty placeholders, and Konsole's Sixel is unreliable.
     let blacklisted = ["WEZTERM_EXECUTABLE", "KONSOLE_VERSION"]
         .iter()
-        .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
+        .any(|name| jcode_env::var(name).is_ok_and(|value| !value.is_empty()));
     let protocol = if !blacklisted && replies.contains(&TerminalResponse::Kitty(true)) {
         ProtocolType::Kitty
     } else if !blacklisted && replies.iter().any(|reply| {

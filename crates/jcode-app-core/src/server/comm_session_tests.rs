@@ -493,8 +493,8 @@ fn prepare_visible_spawn_session_persists_worker_service_tier_before_launch() {
     }
 
     let _restore_env = RestoreWorkerTierEnv {
-        home: std::env::var_os("JCODE_HOME"),
-        worker_tier: std::env::var_os("JCODE_SWARM_OPENAI_SERVICE_TIER"),
+        home: jcode_env::var_os("JCODE_HOME"),
+        worker_tier: jcode_env::var_os("JCODE_SWARM_OPENAI_SERVICE_TIER"),
     };
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::env::remove_var("JCODE_SWARM_OPENAI_SERVICE_TIER");

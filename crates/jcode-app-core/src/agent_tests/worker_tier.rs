@@ -70,7 +70,7 @@ impl PolicyEnv {
             "JCODE_OPENAI_SERVICE_TIER",
         ]
         .into_iter()
-        .map(|k| (k, std::env::var_os(k)))
+        .map(|k| (k, jcode_env::var_os(k)))
         .collect();
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_NO_TELEMETRY", "1");
