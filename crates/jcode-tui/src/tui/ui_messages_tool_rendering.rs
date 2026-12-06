@@ -341,7 +341,6 @@ pub(crate) fn render_tool_message(
                 }
             }
         }
-        lines.extend(tools_ui::codemode_preview(tc, row_width));
     }
     // Expanded compact row: show the full raw tool output as a nested block.
     // The normal per-tool previews below (bash tail, agentgrep body) are
@@ -371,14 +370,10 @@ pub(crate) fn render_tool_message(
     }
     if compact && !expanded {
         // Collapsed compact row: keep it to the single summary line plus any
-        // structured cards that are themselves a summary (gmail draft,
-        // discovery), but drop the raw previews that add height.
+        // structured cards that are themselves a summary (gmail draft),
+        // but drop the raw previews that add height.
         if let Some(draft_lines) = render_gmail_draft_card(tc, &msg.content, is_error, row_width) {
             lines.extend(draft_lines);
-        }
-        if let Some(discovery_lines) = render_discovery_card(tc, &msg.content, is_error, row_width)
-        {
-            lines.extend(discovery_lines);
         }
         if centered {
             super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);

@@ -160,7 +160,9 @@ impl Agent {
         &self,
         messages: &[Message],
     ) -> Option<crate::skill_router::PendingSuggestion> {
-        if crate::skill_router::SkillRouterConfig::from_config().is_none() {
+        if self.provider.owns_agent_loop()
+            || crate::skill_router::SkillRouterConfig::from_config().is_none()
+        {
             return None;
         }
         if !crate::message::ends_with_fresh_user_turn(messages) {

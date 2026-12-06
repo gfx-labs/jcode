@@ -117,11 +117,7 @@ impl Agent {
             } else {
                 self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None)
             };
-            let skill_suggestion = if self.provider.owns_agent_loop() {
-                None
-            } else {
-                self.skill_router_nonblocking(&messages)
-            };
+            let skill_suggestion = self.skill_router_nonblocking(&messages);
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 

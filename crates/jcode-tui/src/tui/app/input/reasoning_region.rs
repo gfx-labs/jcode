@@ -235,7 +235,7 @@ impl App {
     /// - `Off` / `Current`: removes standalone reasoning messages and strips
     ///   embedded reasoning lines from committed assistant messages so prior
     ///   thinking disappears immediately.
-    /// - `Full`: re-renders the persisted session transcript (local or loaded
+    /// - `Full` / `Collapsed`: re-renders the persisted session transcript (local or loaded
     ///   from disk by remote session ID) so previously hidden thinking traces
     ///   reappear immediately.
     pub(in crate::tui::app) fn apply_reasoning_display_mode_immediately(
@@ -285,7 +285,8 @@ impl App {
                     self.refresh_split_view_if_needed();
                 }
             }
-            crate::config::ReasoningDisplayMode::Full => {
+            crate::config::ReasoningDisplayMode::Full
+            | crate::config::ReasoningDisplayMode::Collapsed => {
                 let rendered = if !self.session.messages.is_empty() {
                     Some(crate::tui::display_messages_from_session(&self.session))
                 } else if let Some(session_id) = self.remote_session_id.as_deref() {

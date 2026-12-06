@@ -3307,7 +3307,7 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
              • off - never show thinking text\n\
              • full - keep every thinking trace in the transcript\n\
              • collapsed - keep every trace, folded to a one-line `thinking` row with duration and size; click it to expand\n\
-             • current - show only the live thinking, then collapse it once a tool runs or the answer commits\n\n\
+             • current - show only the current turn's thinking (anchored in place while reading, cleared on the next prompt and omitted on reload)\n\n\
              Use /thinking-display <off|full|collapsed|current> to change it. To change how hard the model thinks, use /effort.",
             current.label()
         )));
