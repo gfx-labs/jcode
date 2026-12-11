@@ -550,7 +550,7 @@ impl McpConfig {
 
     fn expand_environment_variables(&mut self) {
         let warnings =
-            self.expand_environment_variables_with(|variable| std::env::var(variable).ok());
+            self.expand_environment_variables_with(|variable| jcode_env::var(variable).ok());
         for warning in warnings {
             crate::logging::warn(&format!(
                 "MCP: Server '{}' references unset environment variable '{}'; leaving '${{{}}}' unexpanded",
@@ -823,7 +823,7 @@ impl McpConfig {
         // project still wins over global. Enablement-only entries in jcode
         // files inherit the definition they override.
         let mut merged = Self::default();
-        let claude_mcp_enabled = std::env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
+        let claude_mcp_enabled = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
         let claude_json = claude_mcp_enabled
             .then(|| crate::storage::user_home_path(".claude.json").ok())
             .flatten()
@@ -1009,9 +1009,7 @@ impl McpConfig {
             .open(path.with_extension("json.lock"))?;
         #[cfg(unix)]
         {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: valid open fd for the lifetime of lock_file.
-            unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+            let _ = jcode_sys::flock(&lock_file, libc::LOCK_EX);
         }
         let result = f();
         drop(lock_file); // closing the fd releases the flock

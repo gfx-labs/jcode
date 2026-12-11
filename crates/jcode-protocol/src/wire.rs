@@ -22,6 +22,9 @@ pub struct SessionToolDefinition {
 /// Replaces the session SDK overlay. None inherits normal selection.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionToolConfig {
+    /// Session-only instructions owned by the configuring connection, not persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_append: Option<String>,
     #[serde(default)]
     pub enabled: Option<Vec<String>>,
     #[serde(default)]
@@ -50,6 +53,13 @@ pub enum Request {
         content: String,
     },
 
+    /// Passive latest-state metadata. Never starts a turn or cancels generation.
+    #[serde(rename = "screen_context")]
+    ScreenContext {
+        id: u64,
+        session_id: String,
+        action: ScreenContextAction,
+    },
     #[serde(rename = "configure_tools")]
     ConfigureTools { id: u64, tools: SessionToolConfig },
     #[serde(rename = "list_tools")]
@@ -67,6 +77,9 @@ pub enum Request {
     Message {
         id: u64,
         content: String,
+        /// Out-of-band client provenance for rendering. Never part of provider input.
+        #[serde(default, skip_serializing_if = "is_false")]
+        jarvis_voice: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +107,9 @@ pub enum Request {
     SoftInterrupt {
         id: u64,
         content: String,
+        /// Out-of-band client provenance for rendering. Never part of provider input.
+        #[serde(default, skip_serializing_if = "is_false")]
+        jarvis_voice: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         /// If true, can skip remaining tools at injection point C
@@ -141,6 +157,21 @@ pub enum Request {
     #[serde(rename = "get_todos")]
     GetTodos { id: u64 },
 
+    /// Report whether this client's window has focus. Sent only to servers
+    /// that advertise [`crate::CLIENT_FOCUS_CAPABILITY`]; never acknowledged.
+    ///
+    /// `hidden` says an unfocused window is known to be out of sight (another
+    /// workspace, a background multiplexer window, the display off), which
+    /// lets the server batch its stream more coarsely. Absent means not known
+    /// to be hidden, so older clients and servers interoperate unchanged.
+    #[serde(rename = "client_focus")]
+    ClientFocus {
+        id: u64,
+        focused: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        hidden: bool,
+    },
+
     /// Execute a debug command (debug socket only)
     #[serde(rename = "debug_command")]
     DebugCommand {
@@ -165,6 +196,8 @@ pub enum Request {
         /// Full system prompt override for a new session only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_allowlist: Option<Vec<String>>,
         /// Opt in to PDF panel payloads. Older clients only accept Markdown.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_pdf_panels: bool,
@@ -244,6 +277,9 @@ pub enum Request {
     #[serde(rename = "get_compacted_history")]
     GetCompactedHistory {
         id: u64,
+        /// Expand a recent remote window rather than archived compaction.
+        #[serde(default)]
+        recent_history: bool,
         /// Number of leading compacted messages the client wants rendered before the live tail.
         visible_messages: usize,
     },
@@ -330,6 +366,15 @@ pub enum Request {
         mode: TranscriptMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+    },
+
+    /// Live push-to-talk state for a TUI session (waveform, live text).
+    /// Fire-and-forget: the server answers `Done` once it has fanned out.
+    #[serde(rename = "voice_activity")]
+    VoiceActivity {
+        id: u64,
+        session_id: String,
+        activity: VoiceActivity,
     },
 
     /// Execute a shell command from `!cmd` in the active remote session.
@@ -919,7 +964,7 @@ pub enum Request {
 }
 
 mod events;
-pub use events::{AccountUsageSnapshot, ServerEvent, TurnIdentity};
+pub use events::{AccountUsageSnapshot, AccountUsageWindow, ServerEvent, TurnIdentity};
 
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

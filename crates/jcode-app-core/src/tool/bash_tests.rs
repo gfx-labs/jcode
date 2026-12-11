@@ -178,7 +178,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir(repo.join("subdir")).unwrap();
-    let original_home = std::env::var_os("JCODE_HOME");
+    let original_home = jcode_env::var_os("JCODE_HOME");
     struct RestoreHome(Option<std::ffi::OsString>);
     impl Drop for RestoreHome {
         fn drop(&mut self) {
@@ -192,7 +192,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
     crate::env::set_var("JCODE_HOME", &state);
     let name = "CLOUD_TEST_RESOURCE_TOKEN";
     let secret = "opaque-sentinel-do-not-return";
-    let original_value = std::env::var_os(name);
+    let original_value = jcode_env::var_os(name);
     crate::cloud_environment::save_environment(&repo, name, secret).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -238,7 +238,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
         assert!(!output.contains(secret));
     });
     assert_eq!(
-        std::env::var_os(name),
+        jcode_env::var_os(name),
         original_value,
         "daemon environment must not change"
     );
@@ -306,94 +306,33 @@ async fn test_basic_command_with_unused_stdin_channel() {
 }
 
 #[tokio::test]
-async fn test_stdin_forwarding_single_line() {
+async fn test_stdin_reader_gets_eof_immediately() {
     let (tx, mut rx) = mpsc::unbounded_channel::<StdinInputRequest>();
     let tool = BashTool::new();
 
-    // "head -n1" reads one line from stdin and prints it
-    let input = json!({"command": "head -n1", "timeout": 10000});
+    // Commands are non-interactive: a stdin reader sees EOF right away, and no
+    // input request is ever raised.
+    let input =
+        json!({"command": "if read -r line; then echo got; else echo eof_ok; fi", "timeout": 5000});
     let ctx = make_ctx(Some(tx));
-
-    // Spawn the tool execution
-    let tool_handle = tokio::spawn(async move { tool.execute(input, ctx).await });
-
-    // Wait for the stdin request to arrive
-    let req = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-        .await
-        .expect("timed out waiting for stdin request")
-        .expect("channel closed");
-
-    assert!(req.request_id.starts_with("stdin-test-call-"));
-    assert!(!req.is_password);
-
-    // Send the response
-    req.response_tx.send("test_input_line".to_string()).unwrap();
-
-    // Wait for tool to finish
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), tool_handle)
-        .await
-        .expect("tool timed out")
-        .expect("tool panicked")
-        .expect("tool errored");
-
-    assert!(
-        result.output.contains("test_input_line"),
-        "output should contain the input we sent: {}",
-        result.output
-    );
+    let started = std::time::Instant::now();
+    let result = tool.execute(input, ctx).await.unwrap();
+    assert!(result.output.contains("eof_ok"), "{}", result.output);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(rx.try_recv().is_err(), "no stdin request should be raised");
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn test_stdin_forwarding_multiple_lines() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<StdinInputRequest>();
+async fn test_command_has_no_controlling_tty_and_no_prompt_env() {
     let tool = BashTool::new();
-
-    // "head -n2" reads two lines
-    let input = json!({"command": "head -n2", "timeout": 15000});
-    let ctx = make_ctx(Some(tx));
-
-    let tool_handle = tokio::spawn(async move { tool.execute(input, ctx).await });
-
-    // First line
-    let req1 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-        .await
-        .expect("timed out waiting for first stdin request")
-        .expect("channel closed");
-    assert!(
-        req1.request_id.ends_with("-1"),
-        "first request should end with -1: {}",
-        req1.request_id
-    );
-    req1.response_tx.send("line_one".to_string()).unwrap();
-
-    // Second line
-    let req2 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-        .await
-        .expect("timed out waiting for second stdin request")
-        .expect("channel closed");
-    assert!(
-        req2.request_id.ends_with("-2"),
-        "second request should end with -2: {}",
-        req2.request_id
-    );
-    req2.response_tx.send("line_two".to_string()).unwrap();
-
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), tool_handle)
-        .await
-        .expect("tool timed out")
-        .expect("tool panicked")
-        .expect("tool errored");
-
-    assert!(
-        result.output.contains("line_one"),
-        "missing line_one in: {}",
-        result.output
-    );
-    assert!(
-        result.output.contains("line_two"),
-        "missing line_two in: {}",
-        result.output
-    );
+    let input = json!({
+        "command": "(exec 3</dev/tty) 2>/dev/null && echo has_tty || echo no_tty; echo GTP=$GIT_TERMINAL_PROMPT",
+        "timeout": 5000
+    });
+    let result = tool.execute(input, make_ctx(None)).await.unwrap();
+    assert!(result.output.contains("no_tty"), "{}", result.output);
+    assert!(result.output.contains("GTP=0"), "{}", result.output);
 }
 
 #[tokio::test]
@@ -420,10 +359,9 @@ async fn test_command_timeout_with_stdin_channel() {
     let (tx, _rx) = mpsc::unbounded_channel::<StdinInputRequest>();
     let tool = BashTool::new();
 
-    // `cat` blocks forever on stdin. With a short timeout and no stdin response,
-    // the command should be promoted to the background (kept running), not killed
-    // with an error.
-    let input = json!({"command": "cat", "timeout": 1000});
+    // A long-running command with a stdin channel present should be promoted
+    // to the background (kept running) on timeout, not killed with an error.
+    let input = json!({"command": "sleep 30", "timeout": 1000});
     let ctx = make_ctx(Some(tx));
 
     let result = tool
@@ -984,15 +922,9 @@ async fn test_background_command_without_timeout_keeps_running_past_default_fore
 #[cfg(unix)]
 #[tokio::test]
 async fn process_group_kill_guard_terminates_descendants() {
+    // build_shell_command runs the child in its own session (setsid), which
+    // also makes it a process group leader.
     let mut cmd = build_shell_command("sleep 60 & echo $!; wait");
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setpgid(0, 0) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
     cmd.kill_on_drop(true).stdout(Stdio::piped());
 
     let mut child = cmd.spawn().expect("spawn process group probe");
@@ -1067,9 +999,9 @@ async fn bash_refuses_to_delete_the_home_directory() {
     // The #604 incident, at the real tool boundary.
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    let previous = std::env::var("HOME").ok();
+    let previous = jcode_env::var("HOME").ok();
     // SAFETY: single-threaded test setup; restored below.
-    unsafe { std::env::set_var("HOME", &home) };
+    jcode_env::set_var("HOME", &home);
 
     let canary = temp.path().join("precious.txt");
     std::fs::write(&canary, "user data").expect("write canary");
@@ -1082,8 +1014,8 @@ async fn bash_refuses_to_delete_the_home_directory() {
         .await;
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
+        Some(value) => jcode_env::set_var("HOME", value),
+        None => jcode_env::remove_var("HOME"),
     }
 
     let error = result.expect_err("deleting HOME must be refused");
@@ -1174,9 +1106,9 @@ async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
     // early) is still gated.
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    let previous = std::env::var("HOME").ok();
+    let previous = jcode_env::var("HOME").ok();
     // SAFETY: single-threaded test setup; restored below.
-    unsafe { std::env::set_var("HOME", &home) };
+    jcode_env::set_var("HOME", &home);
     let canary = temp.path().join("precious.txt");
     std::fs::write(&canary, "user data").expect("canary");
 
@@ -1191,8 +1123,8 @@ async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
         .await;
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
+        Some(value) => jcode_env::set_var("HOME", value),
+        None => jcode_env::remove_var("HOME"),
     }
 
     assert!(
@@ -1243,3 +1175,12 @@ fn parse_progress_line_classifies_markers_checkpoints_and_heuristics() {
 
 #[path = "bash_promoted_tests.rs"]
 mod promoted;
+
+#[test]
+fn background_timeout_honors_values_above_the_foreground_cap() {
+    // Field report: run_in_background with timeout=1800000 (30 min) was
+    // recorded as "timed out after 600000ms" and killed at 10 minutes.
+    assert_eq!(background_timeout_ms(Some(1_800_000)), Some(1_800_000));
+    assert_eq!(background_timeout_ms(Some(100)), Some(100));
+    assert_eq!(background_timeout_ms(None), None);
+}

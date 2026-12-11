@@ -9,7 +9,6 @@ use jcode_base::mcp::{
 use jcode_tool_core::{Tool, ToolContext, ToolExecutionMode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -55,10 +54,10 @@ for line in sys.stdin:
 
 #[test]
 fn real_stdio_collision_aliases_preserve_original_targets() {
-    if std::env::var_os(CHILD_MARKER).is_none() {
+    if jcode_env::var_os(CHILD_MARKER).is_none() {
         // Resolve the interpreter before env_clear: a python3 shim may require
         // the user's HOME/config and fail in the deliberately isolated child.
-        let python = Command::new("python3")
+        let python = jcode_env::command("python3")
             .args(["-c", "import sys; print(sys.executable)"])
             .output()
             .ok()
@@ -71,12 +70,12 @@ fn real_stdio_collision_aliases_preserve_original_targets() {
             return;
         };
         let sandbox = tempfile::tempdir().expect("isolated MCP test home");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"));
+        let mut child = jcode_env::command(std::env::current_exe().expect("test executable"));
         child.env_clear();
         // Only executable/dynamic-library search and Windows process setup are
         // inherited. In particular, no provider credentials or JCODE_* config.
         for key in ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SYSTEMROOT"] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = jcode_env::var_os(key) {
                 child.env(key, value);
             }
         }
@@ -116,7 +115,7 @@ fn config() -> McpConfig {
             .iter()
             .map(|(server, names)| {
                 let config: McpServerConfig = serde_json::from_value(json!({
-                    "command": std::env::var("JCODE_MCP_TEST_PYTHON").expect("resolved python interpreter"),
+                    "command": jcode_env::var("JCODE_MCP_TEST_PYTHON").expect("resolved python interpreter"),
                     "args": ["-I", "-S", "-u", "-c", SERVER, server,
                              serde_json::to_string(names).unwrap()],
                     "shared": false,

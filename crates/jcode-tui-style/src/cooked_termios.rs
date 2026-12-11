@@ -20,21 +20,43 @@ mod unix {
 
     static SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
 
-    fn as_bytes(termios: &libc::termios) -> &[u8] {
-        // SAFETY: termios is a plain C struct with no pointers.
-        unsafe {
-            std::slice::from_raw_parts(
-                (termios as *const libc::termios).cast::<u8>(),
-                std::mem::size_of::<libc::termios>(),
-            )
-        }
-    }
-
     pub fn encode(termios: &libc::termios) -> String {
-        as_bytes(termios)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        // Keep the native handoff layout but never read struct padding.
+        let mut bytes = [0u8; size_of::<libc::termios>()];
+        macro_rules! field {
+            ($name:ident) => {{
+                let start = std::mem::offset_of!(libc::termios, $name);
+                let value = termios.$name.to_ne_bytes();
+                bytes[start..start + value.len()].copy_from_slice(&value);
+            }};
+        }
+        field!(c_iflag);
+        field!(c_oflag);
+        field!(c_cflag);
+        field!(c_lflag);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        field!(c_line);
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "freebsd",
+            all(
+                target_os = "linux",
+                target_env = "gnu",
+                not(any(
+                    target_arch = "mips",
+                    target_arch = "mips64",
+                    target_arch = "sparc",
+                    target_arch = "sparc64"
+                ))
+            )
+        ))]
+        {
+            field!(c_ispeed);
+            field!(c_ospeed);
+        }
+        let start = std::mem::offset_of!(libc::termios, c_cc);
+        bytes[start..start + termios.c_cc.len()].copy_from_slice(&termios.c_cc);
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     pub fn decode(value: &str) -> Option<libc::termios> {
@@ -45,22 +67,12 @@ mod unix {
         let bytes: Vec<u8> = (0..size)
             .map(|i| u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok())
             .collect::<Option<_>>()?;
-        // SAFETY: every bit pattern is a valid termios, and the length matches.
-        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                (&mut termios as *mut libc::termios).cast::<u8>(),
-                size,
-            );
-        }
-        Some(termios)
+        jcode_sys::termios::from_bytes(&bytes)
     }
 
     /// Capture the current tty settings. Call before entering raw mode.
     pub fn capture_current() {
-        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut termios) } == 0 {
+        if let Some(termios) = jcode_sys::termios::stdin_settings() {
             set(termios);
         }
     }
@@ -109,10 +121,9 @@ mod unix {
             set(termios);
             return;
         }
-        let mut current: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut current) } != 0 {
+        let Some(current) = jcode_sys::termios::stdin_settings() else {
             return;
-        }
+        };
         set(if is_raw(&current) {
             sane_from(current)
         } else {
@@ -123,9 +134,7 @@ mod unix {
     /// Reapply the saved cooked settings, if any. Safe from a dying process.
     pub fn restore() {
         if let Some(termios) = get() {
-            unsafe {
-                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios);
-            }
+            jcode_sys::termios::restore_stdin(&termios);
         }
     }
 }
@@ -145,7 +154,7 @@ mod tests {
     use super::*;
 
     fn cooked() -> libc::termios {
-        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        let mut termios = jcode_sys::termios::zeroed();
         termios.c_iflag = libc::ICRNL | libc::IUTF8;
         termios.c_oflag = libc::OPOST | libc::ONLCR;
         termios.c_lflag = libc::ISIG | libc::ICANON | libc::IEXTEN | libc::ECHO | libc::ECHOE;
@@ -173,7 +182,7 @@ mod tests {
     #[test]
     fn raw_termios_is_detected_and_made_sane() {
         let mut raw = cooked();
-        unsafe { libc::cfmakeraw(&mut raw) };
+        jcode_sys::termios::make_raw(&mut raw);
         assert!(is_raw(&raw));
         assert!(!is_raw(&cooked()));
 

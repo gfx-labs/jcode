@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::process::Command as ProcessCommand;
 
 use crate::{
-    id, logging, replay, server, session, setup_hints, startup_profile, tui, video_export,
+    build, id, logging, replay, server, session, setup_hints, startup_profile, tui, video_export,
 };
 
 use super::hot_exec::{execute_requested_action, has_requested_action};
@@ -134,16 +134,31 @@ mod turn_envelope_tests {
     }
 }
 
-pub async fn run_tui_client(
-    resume_session: Option<String>,
-    startup_hints: Option<setup_hints::StartupHints>,
-    server_spawning: bool,
-    fresh_spawn: bool,
-    remote_working_dir: Option<String>,
-    onboarding_sim: bool,
-    update_sim: bool,
-    initial_prompt: Option<String>,
-) -> Result<()> {
+#[derive(Default)]
+pub struct TuiLaunchOptions {
+    pub resume_session: Option<String>,
+    pub startup_hints: Option<setup_hints::StartupHints>,
+    pub server_spawning: bool,
+    pub fresh_spawn: bool,
+    pub remote_working_dir: Option<String>,
+    pub onboarding_sim: bool,
+    pub update_sim: bool,
+    pub initial_model_spec: Option<String>,
+    pub initial_prompt: Option<String>,
+}
+
+pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
+    let TuiLaunchOptions {
+        resume_session,
+        startup_hints,
+        server_spawning,
+        fresh_spawn,
+        remote_working_dir,
+        onboarding_sim,
+        update_sim,
+        initial_model_spec,
+        initial_prompt,
+    } = options;
     startup_profile::mark("tui_client_enter");
     // A TUI reload `exec`s in place with `--resume`, so children of the
     // previous image (notifiers, openers) are still ours but nothing in this
@@ -164,13 +179,14 @@ pub async fn run_tui_client(
     if let Some(ref session_id) = resume_session {
         set_current_session(session_id);
     }
-    let native_ssh = std::env::var_os("JCODE_SSH_REMOTE").is_some();
+    let native_ssh = jcode_env::var_os("JCODE_SSH_REMOTE").is_some();
     if !native_ssh {
         spawn_session_signal_watchers();
     }
+    super::companion_autostart::spawn_if_needed(native_ssh);
 
     if native_ssh {
-        let host = std::env::var("JCODE_SSH_REMOTE").unwrap_or_default();
+        let host = jcode_env::var("JCODE_SSH_REMOTE").unwrap_or_default();
         let label = resume_session.as_deref().unwrap_or("new session");
         crate::process_title::set_client_remote_display_title(
             &host,
@@ -208,6 +224,9 @@ pub async fn run_tui_client(
     startup_profile::mark("terminal_title");
 
     let mut app = tui::App::new_for_remote_with_options(resume_session.clone(), fresh_spawn);
+    if let Some(model_spec) = initial_model_spec {
+        app.set_initial_model_spec(model_spec);
+    }
     if should_show_server_spawning(server_spawning).await {
         app.set_server_spawning();
     }
@@ -549,6 +568,9 @@ pub async fn run_replay_command(
     );
 
     let mut app = tui::App::new_for_replay(session);
+    if let Some(facts) = replay_facts_from_file(session_id_or_path) {
+        app.set_replay_facts(facts);
+    }
     if let Some(centered) = centered_override {
         app.set_centered(centered);
     }
@@ -594,7 +616,7 @@ fn cloud_resume_target_args(
         return None;
     };
     let mut args = vec!["--ssh".into(), host];
-    if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+    if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
         args.extend(["--ssh-binary".into(), binary]);
     }
     if let Some(dir) = working_dir {
@@ -602,6 +624,17 @@ fn cloud_resume_target_args(
     }
     args.extend(["--resume".into(), session_id]);
     Some(args)
+}
+
+/// Binary a session picker launches its selection with. A picker window can
+/// sit open for hours while builds move on, and `current_exe()` is the frozen
+/// versioned binary it started from. Resume onto the active channel instead,
+/// the same candidate reload uses, so stale pickers do not revive old builds.
+fn picker_resume_exe() -> Result<std::path::PathBuf> {
+    match build::client_update_candidate(false) {
+        Some((exe, _)) => Ok(exe),
+        None => Ok(std::env::current_exe()?),
+    }
 }
 
 pub fn list_sessions() -> Result<()> {
@@ -705,6 +738,16 @@ pub fn list_sessions() -> Result<()> {
         crate::terminal_launch::spawn_command_in_new_terminal(&command, cwd)
     }
 
+    /// Apply `display.resume_open_elsewhere`. True when the session's existing
+    /// window was brought here, so no new client should attach.
+    fn moved_existing_window(target: &jcode_tui_session_picker::ResumeTarget) -> bool {
+        let jcode_tui_session_picker::ResumeTarget::JcodeSession { session_id } = target else {
+            return false;
+        };
+        crate::session_window::apply_resume_open_elsewhere(session_id)
+            == crate::session_window::OpenElsewhereOutcome::Moved
+    }
+
     match tui::session_picker::pick_session()? {
         Some(tui::session_picker::PickerResult::TakeOverClaude(target)) => {
             let resolved_target = crate::import::take_over_live_claude_session(&target)?;
@@ -716,7 +759,7 @@ pub fn list_sessions() -> Result<()> {
             else {
                 anyhow::bail!("Claude takeover did not produce a Jcode session");
             };
-            let exe = std::env::current_exe()?;
+            let exe = picker_resume_exe()?;
             let mut session_cwd = std::env::current_dir()?;
             if let Ok(sess) = session::Session::load(session_id)
                 && let Some(dir) = sess.working_dir.as_deref()
@@ -736,7 +779,7 @@ pub fn list_sessions() -> Result<()> {
             tui::session_picker::PickerResult::Selected(targets)
             | tui::session_picker::PickerResult::SelectedInCurrentTerminal(targets),
         ) => {
-            let exe = std::env::current_exe()?;
+            let exe = picker_resume_exe()?;
             let cwd = std::env::current_dir()?;
 
             if targets.len() == 1 {
@@ -753,6 +796,9 @@ pub fn list_sessions() -> Result<()> {
                     && std::path::Path::new(dir).is_dir()
                 {
                     session_cwd = std::path::PathBuf::from(dir);
+                }
+                if moved_existing_window(&resolved_target) {
+                    return Ok(());
                 }
                 let (program, args) = build_resume_target_command(&exe, &resolved_target);
                 let err = crate::platform::replace_process(
@@ -785,6 +831,10 @@ pub fn list_sessions() -> Result<()> {
                         session_cwd = std::path::PathBuf::from(dir);
                     }
 
+                    if moved_existing_window(&resolved_target) {
+                        spawned += 1;
+                        continue;
+                    }
                     match spawn_target_in_new_terminal(&resolved_target, &exe, &session_cwd) {
                         Ok(true) => spawned += 1,
                         Ok(false) => {
@@ -816,7 +866,7 @@ pub fn list_sessions() -> Result<()> {
             }
         }
         Some(tui::session_picker::PickerResult::SelectedInNewTerminal(targets)) => {
-            let exe = std::env::current_exe()?;
+            let exe = picker_resume_exe()?;
             let cwd = std::env::current_dir()?;
             let mut spawned = 0usize;
             let mut warned_no_terminal = false;
@@ -839,6 +889,10 @@ pub fn list_sessions() -> Result<()> {
                     session_cwd = std::path::PathBuf::from(dir);
                 }
 
+                if moved_existing_window(&resolved_target) {
+                    spawned += 1;
+                    continue;
+                }
                 match spawn_target_in_new_terminal(&resolved_target, &exe, &session_cwd) {
                     Ok(true) => spawned += 1,
                     Ok(false) => {
@@ -879,7 +933,7 @@ pub fn list_sessions() -> Result<()> {
                 recovered.len()
             );
 
-            let exe = std::env::current_exe()?;
+            let exe = picker_resume_exe()?;
             let cwd = std::env::current_dir()?;
             let mut spawned = 0usize;
             let mut warned_no_terminal = false;
@@ -952,7 +1006,7 @@ mod cloud_resume_tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let target = jcode_tui_session_picker::ResumeTarget::JcodeSession {
             session_id: "cloud-picker-test".into(),
@@ -993,4 +1047,15 @@ mod cloud_resume_tests {
         assert!(resume_target_cloud_handoff(&target).is_none());
         assert!(cloud_resume_target_args(&target).is_none());
     }
+}
+
+/// Optional `replay_facts` object an exporter (e.g. the serverless dashboard)
+/// stored next to the session in a replay file. Absent for normal sessions.
+fn replay_facts_from_file(path: &str) -> Option<tui::ReplayFacts> {
+    let path = std::path::Path::new(path);
+    if !path.is_file() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    serde_json::from_value(value.get("replay_facts")?.clone()).ok()
 }

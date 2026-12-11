@@ -24,7 +24,7 @@ swarm_effort` (default `low`).
 
 What to spawn workers for:
 
-- Spawn workers to implement: build features, fix bugs, write tests, migrate
+- Spawn workers when implementation can be parallelized: build features, fix bugs, write tests, migrate
   or refactor code. Give each worker a concrete, scoped change with clear file
   ownership and an acceptance check it can run itself.
 - Do not spawn reviewers, auditors, critics, or verifier agents. Review and
@@ -34,14 +34,9 @@ What to spawn workers for:
   the implementation task, or do it yourself first.
 
 The named todo lane is the source of truth: tasks are prepopulated into the worker
-and updates sync only to that lane. `prompt` adds context, not duplicate tasks.
+and updates sync only to that lane. `prompt` adds context, not tasks.
 Missing lanes are created from `prompt` or `label`.
 
-Only the root session may spawn agents. Workers complete their task and report back.
-The root owns coordination until the requested outcome is complete or genuinely
-blocked. A worker finishing its chunk is not completion of the overall plan.
-Integrate reports, assign available workers the next actionable work, and keep
-working yourself. If workers are still running, use `await_members` with wake
-delivery before yielding. Do not leave workers waiting for assignments while
-ending your turn with actionable work remaining. Stop unused workers when done.
-Respect explicit user cancellation and do not invent work to keep workers busy.
+Only the root session may spawn agents. Workers report back. The root owns the
+outcome: integrate reports, reassign idle workers, keep working yourself, and
+`await_members` before yielding while workers run. Stop unused workers when done.

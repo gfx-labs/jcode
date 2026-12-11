@@ -6,6 +6,7 @@
 //! Socket types:
 //! - Main socket: TUI/client communication with agent
 //! - Agent socket: Inter-agent communication (AI-to-AI)
+#![deny(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,8 @@ impl std::fmt::Debug for ProviderOAuthEmail {
     }
 }
 
+mod screen;
+pub use screen::*;
 mod comm_format;
 mod mobile_usage;
 mod notifications;
@@ -72,6 +75,30 @@ pub enum TranscriptMode {
     Send,
 }
 
+/// Push-to-talk state captured outside the TUI (for example `jcode companion`),
+/// shown in the target session's status line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum VoiceActivity {
+    /// Microphone open. `levels` holds recent RMS levels (`0.0..=1.0`),
+    /// oldest first. `live` is the partial transcript so far.
+    Recording {
+        #[serde(default)]
+        elapsed_ms: u64,
+        #[serde(default)]
+        levels: Vec<f32>,
+        #[serde(default)]
+        live: String,
+    },
+    /// Key released, waiting for the final transcript.
+    Transcribing {
+        #[serde(default)]
+        live: String,
+    },
+    /// Capture ended (sent, cancelled or failed). Clears the indicator.
+    Idle,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommDeliveryMode {
@@ -92,6 +119,29 @@ pub struct HistoryBase {
     /// When it matches, History omits `images` and sets `images_unchanged`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images_fingerprint: Option<u64>,
+    /// Opt into a recent rendered-history window on a full bootstrap. Only
+    /// honored when `count` is zero, never combined with prefix validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_messages: Option<usize>,
+}
+
+/// Synthetic lazy-window marker used by remote transcript bootstraps.
+pub const RECENT_HISTORY_MARKER_PREFIX: &str = "Earlier remote history - ";
+
+/// `Pong.capabilities` entry of servers that accept `Request::ClientFocus`.
+pub const CLIENT_FOCUS_CAPABILITY: &str = "client_focus";
+
+impl HistoryBase {
+    /// Request a bounded initial view. Older servers ignore this hint and
+    /// return their ordinary full History payload.
+    pub fn recent(visible: usize) -> Self {
+        Self {
+            count: 0,
+            fingerprint: 0,
+            images_fingerprint: None,
+            recent_messages: Some(visible),
+        }
+    }
 }
 
 /// Stable fingerprint of a History image set (order, metadata and data).
@@ -197,6 +247,7 @@ impl HistoryFingerprinter {
             count: self.count,
             fingerprint: self.finish(),
             images_fingerprint: None,
+            recent_messages: None,
         }
     }
 }
@@ -359,7 +410,7 @@ impl AuthChanged {
 pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 
 mod wire;
-pub use wire::{AccountUsageSnapshot, Request, ServerEvent, TurnIdentity};
+pub use wire::{AccountUsageSnapshot, AccountUsageWindow, Request, ServerEvent, TurnIdentity};
 pub use wire::{SessionToolConfig, SessionToolDefinition};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -714,7 +765,7 @@ pub struct SwarmMemberRuntime {
     /// sessions that have not emitted live telemetry. Never session totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<SwarmLiveStatus>,
-    /// Foreground blocking operation or completely blocked todo pause. A display reason,
+    /// Foreground blocking operation or user-authorization todo pause. A display reason,
     /// not an automatically waking durable dependency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_reason: Option<String>,
@@ -794,6 +845,22 @@ pub struct SwarmLiveStatus {
     pub stream_message_ended: bool,
 }
 
+/// Prefix marking a `StatusDetail` as a post-response turn step (the work the
+/// server does between a provider `MessageEnd` and the turn's terminal event).
+/// Clients show the step itself instead of a vague "finalizing" label.
+pub const TURN_STEP_DETAIL_PREFIX: &str = "turn-step: ";
+
+pub fn turn_step_detail(step: &str) -> String {
+    format!("{TURN_STEP_DETAIL_PREFIX}{step}")
+}
+
+pub fn parse_turn_step_detail(detail: &str) -> Option<&str> {
+    detail
+        .strip_prefix(TURN_STEP_DETAIL_PREFIX)
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
+}
+
 /// One compact todo entry crossing the swarm status boundary. Only the
 /// display essentials travel; full todo metadata stays in the owning session.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -847,7 +914,8 @@ impl Request {
     pub fn id(&self) -> u64 {
         match self {
             Request::RuntimeCommand { id, .. } => *id,
-            Request::ConfigureTools { id, .. }
+            Request::ScreenContext { id, .. }
+            | Request::ConfigureTools { id, .. }
             | Request::ListTools { id }
             | Request::ToolResult { id, .. } => *id,
             Request::Message { id, .. } => *id,
@@ -864,6 +932,7 @@ impl Request {
             | Request::MobileMessage { id, .. } => *id,
             Request::GetState { id } => *id,
             Request::GetTodos { id } => *id,
+            Request::ClientFocus { id, .. } => *id,
             Request::DebugCommand { id, .. } => *id,
             Request::ClientDebugCommand { id, .. } => *id,
             Request::ClientDebugResponse { id, .. } => *id,
@@ -879,6 +948,7 @@ impl Request {
             Request::AppletAction { id, .. } => *id,
             Request::CloseApplet { id, .. } => *id,
             Request::Transcript { id, .. } => *id,
+            Request::VoiceActivity { id, .. } => *id,
             Request::InputShell { id, .. } => *id,
             Request::CycleModel { id, .. } => *id,
             Request::RefreshModels { id } => *id,
@@ -956,6 +1026,10 @@ impl Request {
                 | Request::AccountUsage { .. }
                 | Request::InvalidateOpenAiUsage { .. }
                 | Request::InvalidateAnthropicUsage { .. }
+                // One-shot login clients report new credentials without a
+                // session. Subscribed connections still take the
+                // session-local path that also switches their model.
+                | Request::NotifyAuthChanged { .. }
                 | Request::NotifySession { .. }
                 | Request::AppletAction { .. }
                 | Request::CloseApplet { .. }
@@ -999,6 +1073,23 @@ pub fn encode_event(event: &ServerEvent) -> String {
     let mut json = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string());
     json.push('\n');
     json
+}
+
+/// Encode the same newline-terminated JSON as [`encode_event`], reusing storage
+/// for ordinary streaming events. Oversized snapshots are not retained on the
+/// next call. Callers should also release buffers over 64 KiB after writing to
+/// avoid retaining a large final snapshot while the connection is idle.
+pub fn encode_event_into(event: &ServerEvent, buffer: &mut Vec<u8>) {
+    if buffer.capacity() > 64 * 1024 {
+        *buffer = Vec::new();
+    } else {
+        buffer.clear();
+    }
+    if serde_json::to_writer(&mut *buffer, event).is_err() {
+        buffer.clear();
+        buffer.extend_from_slice(b"{}");
+    }
+    buffer.push(b'\n');
 }
 
 /// Decode a request from a JSON string.

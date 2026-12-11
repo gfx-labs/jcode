@@ -10,6 +10,9 @@
 //! The file stores only keys and order, never credentials.
 
 use anyhow::Result;
+use jcode_provider_core::{
+    account_routing_rank, order_account_candidates, rotate_account_candidates,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -398,7 +401,7 @@ impl AccountPool {
             }
         }
         members.extend(last);
-        members.sort_by_cached_key(|key| self.priority(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         (members, others)
     }
 
@@ -447,21 +450,50 @@ impl AccountPool {
             .into_iter()
             .map(str::to_string)
             .collect();
-        if let Some(position) = current_key
+        let current_position = current_key
             .as_ref()
-            .and_then(|key| members.iter().position(|member| member == key))
-        {
-            members.rotate_left(position + 1);
-        }
-        // Cycle only within a tier. A lower-priority metered account must not
-        // jump ahead of a ready subscription merely because it follows current.
-        members.sort_by_cached_key(|key| self.priority(key));
+            .and_then(|key| members.iter().position(|member| member == key));
+        // Cycle only within a tier, exactly as the shared serverless policy.
+        rotate_account_candidates(&mut members, current_position, |key| self.routing_rank(key));
         let prefix = format!("{provider}:");
         members
             .into_iter()
             .filter(|key| Some(key) != current_key.as_ref())
             .filter_map(|key| key.strip_prefix(&prefix).map(str::to_string))
             .collect()
+    }
+}
+
+impl AccountPool {
+    /// Local-only routing preference. Unknown quota remains eligible, but a
+    /// healthy fresh report wins within the same user-selected priority tier.
+    fn routing_rank(&self, key: &str) -> (u32, bool) {
+        let known_available = key
+            .split_once(':')
+            .and_then(|(provider, label)| {
+                let kind = match provider {
+                    "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
+                    "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
+                    _ => return None,
+                };
+                crate::usage::cached_account_usage_snapshot(kind, label)
+            })
+            .is_some_and(|usage| {
+                !usage.exhausted
+                    && [usage.five_hour_ratio, usage.seven_day_ratio]
+                        .into_iter()
+                        .flatten()
+                        .any(|ratio| ratio.is_finite() && ratio < 0.99)
+            });
+        account_routing_rank(self.priority(key), known_available)
+    }
+
+    /// Explicit pool members in effective priority and quota-health order.
+    pub fn ordered_members(&self) -> Vec<String> {
+        let mut members = self.members.clone();
+        members.retain(|key| !self.excluded.contains(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
+        members
     }
 }
 

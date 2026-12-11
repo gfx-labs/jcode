@@ -19,31 +19,46 @@ impl App {
         app.is_remote = false;
         app.is_replay = true;
         app.runtime_mode = AppRuntimeMode::Replay;
+        // The saved session supplies metadata only. Transcript state must enter
+        // exclusively through historical events, never through today's startup.
+        app.display_messages.clear();
+        app.session.messages.clear();
+        app.auto_poke_incomplete_todos = false;
+        app.auto_poke_default_on = false;
+        app.overnight_auto_poke = None;
+        app.queued_messages.clear();
+        app.queued_images.clear();
+        app.queued_commands.clear();
+        app.hidden_queued_system_messages.clear();
+        app.status_notice = None;
+        // Historical replay must never show today's on-disk todo state.
+        app.pinned_todos_payload = None;
         let model_name = app.session.model.clone().unwrap_or_default();
         let session_name = app.session.short_name.clone().unwrap_or_default();
 
-        // Set provider/model info so status widgets show correct values
+        // Set provider/model info so status widgets show correct values.
+        // Never invent a model: a transcript without one shows "unknown".
         let effective_model = if model_name.is_empty() {
-            // Try to infer model from message content (e.g., usage events)
-            // Default to a sensible value for demo purposes
-            "claude-sonnet-4-20250514".to_string()
+            "unknown".to_string()
         } else {
             model_name
         };
         app.remote_provider_model = Some(effective_model.clone());
-        // Infer provider name from model string
-        let provider_name = match crate::provider::provider_for_model(&effective_model) {
-            Some("claude") => "anthropic",
-            Some("openai") => "openai",
-            Some("openrouter") => "openrouter",
-            Some("bedrock") => "bedrock",
-            Some("gemini") => "gemini",
-            Some("cursor") => "cursor",
-            Some("antigravity") => "antigravity",
-            Some(other) => other,
-            None => "claude",
-        };
-        app.remote_provider_name = Some(provider_name.to_string());
+        let recorded_provider = app
+            .session
+            .provider_key
+            .clone()
+            .filter(|key| !key.trim().is_empty());
+        // Prefer the recorded provider; otherwise infer it from the model.
+        let provider_name = recorded_provider.unwrap_or_else(|| {
+            match crate::provider::provider_for_model(&effective_model) {
+                Some("claude") => "anthropic",
+                Some(other) => other,
+                None => "unknown",
+            }
+            .to_string()
+        });
+        app.remote_provider_name = Some(provider_name);
 
         app.suppress_terminal_title_updates = !set_title;
         if set_title && !session_name.is_empty() {
@@ -206,6 +221,49 @@ impl App {
             .is_some_and(|mtime| mtime > startup_mtime)
     }
 
+    /// Event-driven hot reload for every client kind (local, attached, `--ssh`).
+    /// Triggered by `binary_watch` when a build is published. Waits for an idle
+    /// moment (no turn in flight, not mid-typing) and re-execs onto the newer
+    /// binary with input preserved. Deferred attempts re-arm and retry on tick.
+    pub(super) fn maybe_hot_reload_onto_new_binary(&mut self) -> bool {
+        super::binary_watch::ensure_started();
+        if !super::binary_watch::take_pending() {
+            return false;
+        }
+        if self.is_replay_runtime() || self.reload_requested.is_some() || self.should_quit {
+            return false;
+        }
+        const TYPING_QUIET: std::time::Duration = std::time::Duration::from_millis(1200);
+        let typing = self
+            .last_user_interaction
+            .is_some_and(|at| at.elapsed() < TYPING_QUIET);
+        if self.is_processing || typing {
+            super::binary_watch::rearm();
+            return false;
+        }
+        if !self.has_newer_binary() {
+            return false;
+        }
+        let session_id = if self.is_remote {
+            self.reload_handoff_session_id()
+        } else {
+            self.session.provider_session_id = self.provider_session_id.clone();
+            self.session
+                .set_status(crate::session::SessionStatus::Reloaded);
+            if let Err(error) = self.session.save() {
+                crate::logging::warn(&format!(
+                    "Failed to save session during TUI lifecycle: {error}"
+                ));
+            }
+            self.session.id.clone()
+        };
+        self.append_reload_message("Newer jcode build published; hot reloading client...");
+        self.save_input_for_reload(&session_id);
+        self.reload_requested = Some(session_id);
+        self.should_quit = true;
+        true
+    }
+
     /// After an in-process server reload (e.g. `self-dev build-reload`), the
     /// server PID is unchanged and connected clients never disconnect, so they
     /// keep running their old binary and client-side changes never take effect.
@@ -213,7 +271,7 @@ impl App {
     /// client is idle, re-exec onto the new binary so TUI-side changes apply too.
     /// Returns true when a client reload was requested.
     pub(super) fn maybe_self_reload_after_server_reload(&mut self) -> bool {
-        if !self.is_remote || crate::tui::is_ssh_remote() {
+        if !self.is_remote {
             return false;
         }
         let is_selfdev_session = self.remote_is_canary.unwrap_or(self.session.is_canary);
@@ -712,8 +770,18 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
-    if trimmed == "/update" {
-        app.start_background_client_update(app.session.id.clone());
+    if let Some(parsed) = App::parse_update_command_channel(trimmed) {
+        match parsed {
+            Ok(explicit_channel) => {
+                app.start_background_client_update_with_channel(
+                    app.session.id.clone(),
+                    explicit_channel,
+                );
+            }
+            Err(usage) => {
+                app.set_status_notice(usage);
+            }
+        }
         return true;
     }
 
@@ -727,7 +795,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
                 PremiumMode::OnePerSession => "one premium per session",
                 PremiumMode::Zero => "zero premium requests",
             };
-            let env = std::env::var("JCODE_COPILOT_PREMIUM").ok();
+            let env = jcode_env::var("JCODE_COPILOT_PREMIUM").ok();
             let env_label = match env.as_deref() {
                 Some("0") => "0 (zero)",
                 Some("1") => "1 (one per session)",

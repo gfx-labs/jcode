@@ -153,6 +153,9 @@ pub(super) async fn cleanup_client_connection(
     } else {
         false
     };
+    if disposition == DisconnectDisposition::Closed {
+        crate::agents_status::session_closed(client_session_id);
+    }
     let originally_registered = swarm_members.read().await.contains_key(client_session_id);
 
     record_transport_closed(client_session_id, client_connection_id, client_connections).await;
@@ -263,6 +266,7 @@ pub(super) async fn cleanup_client_connection(
     }
 
     {
+        crate::session::remove_reload_handoff(client_session_id);
         if let Some(agent_arc) = super::remove_session_entry(sessions, client_session_id).await {
             let lock_result =
                 tokio::time::timeout(std::time::Duration::from_secs(2), agent_arc.lock()).await;
@@ -378,6 +382,21 @@ pub(super) async fn cleanup_client_connection(
         crate::session_effort::forget_session_effort(client_session_id);
 
         if let Some(ref swarm_id) = swarm_id {
+            // Remember how this member ended so awaits resolve to a real
+            // status instead of "unknown". Reloads come back, so skip them.
+            let departed_status = match disposition {
+                DisconnectDisposition::Closed => Some("stopped"),
+                DisconnectDisposition::Crashed => Some("failed"),
+                DisconnectDisposition::Reloading => None,
+            };
+            if let Some(status) = departed_status {
+                super::swarm_mutation_state::record_departure(
+                    swarm_id,
+                    client_session_id,
+                    removed_name.as_deref(),
+                    status,
+                );
+            }
             record_swarm_event(
                 event_history,
                 event_counter,

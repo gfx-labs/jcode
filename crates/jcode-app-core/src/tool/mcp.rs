@@ -377,6 +377,10 @@ impl Tool for McpCallTool {
             .find(|((server, tool), _)| server == &params.server && tool.name == params.tool)
             .map(|(_, alias)| alias.as_str())
             .unwrap_or(&dispatched_name);
+        anyhow::ensure!(
+            super::creation_allows(&ctx.session_id, alias),
+            "MCP tool is not allowed by session creation policy"
+        );
         let allowed = self
             .registry
             .as_ref()
@@ -645,8 +649,9 @@ impl Tool for McpManagementTool {
                     "description": "Static headers for an ad hoc remote connection."
                 },
                 "transport": {
-                    "type": "string", "enum": ["stdio", "http", "streamable-http", "sse"],
-                    "description": "Transport for an ad hoc connection."
+                    "type": "string",
+                    "enum": ["stdio", "http", "sse"],
+                    "description": "Ad hoc transport. Remote URLs default to Streamable HTTP with legacy SSE fallback."
                 }
             },
             "required": ["action"]
@@ -915,7 +920,7 @@ impl McpManagementTool {
 
         // Connect
         let manager = self.manager.read().await;
-        match manager.connect(&server_name, &config).await {
+        match crate::mcp::interactive_connect(manager.connect(&server_name, &config)).await {
             Ok(()) => {
                 let tools = manager.all_tools().await;
                 let connected = manager.connected_servers().await;

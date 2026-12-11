@@ -170,10 +170,10 @@ for line in sys.stdin:
 #[test]
 fn mcp_collision_manual_lifecycle_real_stdio() {
     const MARKER: &str = "JCODE_MCP_MANAGEMENT_TEST_CHILD";
-    if std::env::var_os(MARKER).is_none() {
+    if jcode_env::var_os(MARKER).is_none() {
         // Resolve before env_clear: python3 may be a mise/asdf shim that
         // refuses to run when the isolated child no longer has the user's HOME.
-        let python = std::process::Command::new("python3")
+        let python = jcode_env::command("python3")
             .args(["-c", "import sys; print(sys.executable)"])
             .output()
             .ok()
@@ -186,10 +186,10 @@ fn mcp_collision_manual_lifecycle_real_stdio() {
             return;
         };
         let home = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut child = jcode_env::command(std::env::current_exe().unwrap());
         child.env_clear();
         for key in ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SYSTEMROOT"] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = jcode_env::var_os(key) {
                 child.env(key, value);
             }
         }
@@ -234,7 +234,7 @@ fn mcp_collision_manual_lifecycle_real_stdio() {
             let legacy = crate::mcp::dispatch_name(&catalog[0].0, &catalog[0].1.name);
             for (index, (server, tool)) in catalog.iter().enumerate() {
                 let output = management.execute(serde_json::json!({
-                    "action":"connect", "server":server, "command":std::env::var("JCODE_MCP_TEST_PYTHON").unwrap(),
+                    "action":"connect", "server":server, "command":jcode_env::var("JCODE_MCP_TEST_PYTHON").unwrap(),
                     "args":["-I", "-S", "-u", "-c", SERVER, server, serde_json::to_string(&vec![&tool.name]).unwrap()]
                 }), ctx.clone()).await.unwrap();
                 assert!(output.output.contains("Connected to MCP server"), "{}", output.output);
@@ -351,6 +351,7 @@ async fn sdk_custom_collision_alias_cannot_bypass_legacy_deny() {
         crate::protocol::SessionToolConfig {
             enabled: Some(vec!["batch".into()]),
             disabled: vec![legacy],
+            system_prompt_append: None,
             custom: vec![crate::protocol::SessionToolDefinition {
                 name: aliases[0].clone(),
                 description: "SDK collision override".into(),

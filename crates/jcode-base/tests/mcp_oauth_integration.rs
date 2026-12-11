@@ -16,10 +16,8 @@ use tokio::{
 #[tokio::test]
 async fn oauth_dcr_pkce_callback_persistence_and_csrf() {
     let home = tempfile::tempdir().unwrap();
-    unsafe {
-        std::env::set_var("JCODE_HOME", home.path());
-        std::env::set_var("JCODE_MCP_OAUTH_NO_BROWSER", "1");
-    }
+    jcode_env::set_var("JCODE_HOME", home.path());
+    jcode_env::set_var("JCODE_MCP_OAUTH_NO_BROWSER", "1");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let events = Arc::new(Mutex::new(Vec::<(String, String)>::new()));

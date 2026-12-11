@@ -7,7 +7,7 @@ async fn main() -> anyhow::Result<()> {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(15);
-    unsafe { std::env::set_var("JCODE_MEMORY_JEV_PROVIDER", "openjev") };
+    jcode_env::set_var("JCODE_MEMORY_JEV_PROVIDER", "openjev");
     let client = jcode_base::jev::JevClient::new()?;
     let question = serde_json::json!({"relevant": {"type": "noul", "instructions": "Is this about terminals?"}})
         .as_object()

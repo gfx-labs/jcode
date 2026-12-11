@@ -1,9 +1,12 @@
 use super::*;
 
 mod cloud_directories;
+mod codemode_preview;
+mod compact_agent_dms;
 mod preview_redraw_schedule;
+mod queued_reminders;
+mod release_screenshots;
 mod resume_parity;
-mod stable_status;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
 
@@ -118,6 +121,7 @@ fn native_scrollbar_visibility_requires_overflow() {
 
 #[derive(Clone, Default)]
 struct TestState {
+    auth: Option<crate::auth::AuthStatus>,
     session_picker: Option<std::rc::Rc<std::cell::RefCell<session_picker::SessionPicker>>>,
     unfocused: bool,
     input: String,
@@ -130,14 +134,12 @@ struct TestState {
     display_messages: Vec<DisplayMessage>,
     messages_version: u64,
     streaming_text: String,
+    streaming_tools: Vec<ToolCall>,
     batch_progress: Option<crate::bus::BatchProgress>,
     queued_messages: Vec<String>,
     pending_soft_interrupts: Vec<String>,
     interleave_message: Option<String>,
     status: ProcessingStatus,
-    status_elapsed: Option<Duration>,
-    status_rate_limit: Option<Duration>,
-    status_background: Vec<crate::tui::BackgroundTaskRow>,
     queue_mode: bool,
     active_skill: Option<String>,
     centered_mode: bool,
@@ -145,6 +147,8 @@ struct TestState {
     anim_elapsed: f32,
     now_ms: u64,
     time_since_activity: Option<Duration>,
+    /// `Some(pending)` overrides the trait's conservative default.
+    stream_reveal_pending: Option<bool>,
     remote_startup_phase_active: bool,
     inline_view_state: Option<crate::tui::InlineViewState>,
     inline_interactive_state: Option<crate::tui::InlineInteractiveState>,
@@ -168,6 +172,7 @@ struct TestState {
     swarm_panel_focused: bool,
     pinned_todos_payload: Option<String>,
     justrust_status: Option<crate::tui::justrust_status::StatusRow>,
+    sync_wait_ratio_row: Option<crate::tui::sync_wait_ratio::SyncWaitRow>,
     swarm_panel_full_page: bool,
 }
 
@@ -177,6 +182,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn justrust_status(&self) -> Option<&crate::tui::justrust_status::StatusRow> {
         self.justrust_status.as_ref()
+    }
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio_row.as_ref()
     }
     fn pinned_todos_payload(&self) -> Option<&str> {
         self.pinned_todos_payload.as_deref()
@@ -273,10 +281,10 @@ impl crate::tui::TuiState for TestState {
         None
     }
     fn streaming_tool_calls(&self) -> Vec<ToolCall> {
-        Vec::new()
+        self.streaming_tools.clone()
     }
     fn elapsed(&self) -> Option<Duration> {
-        self.status_elapsed
+        None
     }
     fn status(&self) -> ProcessingStatus {
         self.status.clone()
@@ -295,6 +303,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn time_since_activity(&self) -> Option<Duration> {
         self.time_since_activity
+    }
+    fn stream_reveal_pending(&self) -> bool {
+        self.stream_reveal_pending.unwrap_or(true)
     }
     fn total_session_tokens(&self) -> Option<(u64, u64)> {
         None
@@ -366,10 +377,7 @@ impl crate::tui::TuiState for TestState {
         self.anim_elapsed
     }
     fn rate_limit_remaining(&self) -> Option<Duration> {
-        self.status_rate_limit
-    }
-    fn background_task_rows(&self) -> &[crate::tui::BackgroundTaskRow] {
-        &self.status_background
+        None
     }
     fn queue_mode(&self) -> bool {
         self.queue_mode
@@ -405,7 +413,7 @@ impl crate::tui::TuiState for TestState {
         self.centered_mode
     }
     fn auth_status(&self) -> crate::auth::AuthStatus {
-        Default::default()
+        self.auth.clone().unwrap_or_default()
     }
     fn update_cost(&mut self) {}
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode {

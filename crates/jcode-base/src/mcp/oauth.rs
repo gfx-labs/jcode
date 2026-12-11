@@ -287,7 +287,7 @@ fn private_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } {
+        if metadata.uid() != jcode_sys::geteuid() {
             bail!("OAuth credential directory is not owned by the current user");
         }
     }
@@ -303,7 +303,7 @@ fn secure_file(file: &File, _path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.nlink() != 1 {
+        if metadata.uid() != jcode_sys::geteuid() || metadata.nlink() != 1 {
             bail!("OAuth credential file must be owned by this user and not hard-linked");
         }
         // Repair legacy permissive files through the already-open descriptor.
@@ -758,10 +758,14 @@ async fn post_token(
             .clone()
             .unwrap_or_else(|| canonical_resource(resource)),
     ));
-    let response = http_for(&endpoint)?
+    let request = http_for(&endpoint)?
         .post(endpoint)
         .header(reqwest::header::ACCEPT, "application/json")
-        .form(&form)
+        .form(&form);
+    // The builder owns the encoded body. Do not retain a second copy of the
+    // token form (including secrets) while waiting for the endpoint.
+    drop(form);
+    let response = request
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("OAuth token request failed"))?;
@@ -1171,6 +1175,34 @@ pub fn effective_client_name(mcp_url: &str, configured: Option<&str>) -> String 
     }
 }
 
+// Field order matches the legacy JSON map. Arrays and redirect URI are borrowed
+// or stack-owned, avoiding an additional owned JSON metadata tree.
+fn registration_request<'a>(
+    redirect_uri: &'a str,
+    client_name: &'a str,
+    auth_method: &'a str,
+    figma_compat: bool,
+) -> impl Serialize + 'a {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        client_name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_uri: Option<&'static str>,
+        grant_types: [&'static str; 2],
+        redirect_uris: [&'a str; 1],
+        response_types: [&'static str; 1],
+        token_endpoint_auth_method: &'a str,
+    }
+    Request {
+        client_name,
+        client_uri: (!figma_compat).then_some("https://github.com/1jehuang/jcode"),
+        grant_types: ["authorization_code", "refresh_token"],
+        redirect_uris: [redirect_uri],
+        response_types: ["code"],
+        token_endpoint_auth_method: auth_method,
+    }
+}
+
 async fn register_client(
     endpoint: &str,
     redirect_uri: &str,
@@ -1180,19 +1212,14 @@ async fn register_client(
     figma_compat: bool,
 ) -> Result<RegistrationResponse> {
     let endpoint = checked_url(endpoint, local)?;
-    let mut body = serde_json::json!({
-        "client_name": client_name,
-        "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"],
-        "token_endpoint_auth_method": auth_method,
-    });
-    if !figma_compat {
-        body["client_uri"] = serde_json::json!("https://github.com/1jehuang/jcode");
-    }
     let response = http_for(&endpoint)?
         .post(endpoint)
-        .json(&body)
+        .json(&registration_request(
+            redirect_uri,
+            client_name,
+            auth_method,
+            figma_compat,
+        ))
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("OAuth client registration request failed"))?;

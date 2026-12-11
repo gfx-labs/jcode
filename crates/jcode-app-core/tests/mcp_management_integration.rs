@@ -58,9 +58,7 @@ async fn management_project_override_changes_search_and_call_without_mutating_gl
     std::fs::create_dir_all(project.join(".git")).unwrap();
     let home = sandbox.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    unsafe {
-        std::env::set_var("JCODE_HOME", &home);
-    }
+    jcode_env::set_var("JCODE_HOME", &home);
     let global = home.join("mcp.json");
     std::fs::write(
         &global,

@@ -18,11 +18,28 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, RwLock};
 
 const FAILED_CONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+/// Repeated failures (e.g. `mcp-remote` stuck waiting for OAuth) back off
+/// exponentially up to this cap instead of respawning `npx` every 30s.
+const MAX_FAILED_CONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone)]
 struct FailedConnectRecord {
     message: String,
     failed_at: Instant,
+    failures: u32,
+}
+
+impl FailedConnectRecord {
+    fn cooldown(&self) -> Duration {
+        failed_connect_cooldown(self.failures)
+    }
+}
+
+fn failed_connect_cooldown(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(10);
+    FAILED_CONNECT_RETRY_COOLDOWN
+        .saturating_mul(1 << shift)
+        .min(MAX_FAILED_CONNECT_RETRY_COOLDOWN)
 }
 
 enum ConnectAttempt {
@@ -372,11 +389,13 @@ impl SharedMcpPool {
             }
             Err(error) => {
                 let mut errors = self.last_errors.write().await;
+                let failures = errors.get(name).map_or(0, |r| r.failures) + 1;
                 errors.insert(
                     name.to_string(),
                     FailedConnectRecord {
                         message: format!("{:#}", error),
                         failed_at: Instant::now(),
+                        failures,
                     },
                 );
             }
@@ -402,7 +421,8 @@ impl SharedMcpPool {
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
         if let Some(record) = self.recent_failure(&name).await {
-            let retry_after = FAILED_CONNECT_RETRY_COOLDOWN
+            let retry_after = record
+                .cooldown()
                 .saturating_sub(record.failed_at.elapsed())
                 .as_secs()
                 .max(1);
@@ -485,7 +505,7 @@ impl SharedMcpPool {
             .read()
             .await
             .get(name)
-            .filter(|record| record.failed_at.elapsed() < FAILED_CONNECT_RETRY_COOLDOWN)
+            .filter(|record| record.failed_at.elapsed() < record.cooldown())
             .cloned()
     }
 }
@@ -519,7 +539,7 @@ mod tests {
     async fn default_pool_is_global_only_and_ignores_daemon_cwd_project() {
         let _guard = crate::storage::lock_test_env();
         let original_cwd = std::env::current_dir().expect("current cwd");
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let home = tempfile::tempdir().expect("home tempdir");
         let first_project = tempfile::tempdir().expect("first project tempdir");
         let second_project = tempfile::tempdir().expect("second project tempdir");
@@ -629,6 +649,22 @@ mod tests {
         assert!(
             failures.is_empty(),
             "non-shared server must be skipped, got failures: {failures:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn failed_connect_cooldown_grows_and_caps() {
+        assert_eq!(failed_connect_cooldown(1), Duration::from_secs(30));
+        assert_eq!(failed_connect_cooldown(2), Duration::from_secs(60));
+        assert_eq!(failed_connect_cooldown(4), Duration::from_secs(240));
+        assert_eq!(
+            failed_connect_cooldown(50),
+            MAX_FAILED_CONNECT_RETRY_COOLDOWN
         );
     }
 }

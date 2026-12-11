@@ -12,13 +12,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
 
     fn remove(key: &'static str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, prev }
     }
@@ -41,3 +41,4 @@ mod cases;
 mod tool_image_decay;
 
 mod compaction_elision;
+mod export_sharing;
